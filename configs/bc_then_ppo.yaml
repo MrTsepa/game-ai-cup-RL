@@ -1,0 +1,72 @@
+run: bc_then_ppo_v1
+
+model:
+  net_arch: [256, 256]
+
+env:
+  opponent: idle
+  max_ticks: 500
+  spawn_behind_asteroid: false
+
+reward:
+  score_weight: 1.0
+  win_bonus: 10.0
+  lose_penalty: 10.0
+  shaping:
+    approach_asteroid:
+      enabled: true
+      push_range_padding: 20.0
+      scale: 5.0
+      clip: [-0.05, 0.05]
+    baseward_speed:
+      enabled: true
+      scale: 0.05
+      clip: [-0.1, 0.1]
+
+ppo:
+  n_steps: 2048
+  batch_size: 128
+  n_epochs: 4
+  gamma: 0.995
+  gae_lambda: 0.95
+  ent_coef: 0.01
+  lr: 3.0e-4
+
+phases:
+  - name: pretrain_bc
+    type: bc
+    replay_dir: replays/expert
+    max_replays: 100
+    epochs: 20
+    batch_size: 256
+    lr: 1.0e-3
+
+  - name: warmup
+    type: ppo
+    timesteps: 500_000
+    n_envs: 8
+    env:
+      spawn_behind_asteroid: true
+    reward:
+      shaping:
+        approach_asteroid:
+          scale: 10.0
+    ppo:
+      ent_coef: 0.01
+
+  - name: finetune
+    type: ppo
+    timesteps: 200_000
+    n_envs: 8
+    reward:
+      shaping:
+        approach_asteroid:
+          enabled: false
+        baseward_speed:
+          enabled: false
+    ppo:
+      lr: 1.0e-4
+      ent_coef: 0.001
+
+checkpoint_freq: 50_000
+eval_episodes: 10

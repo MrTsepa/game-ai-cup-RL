@@ -1,0 +1,28 @@
+[project]
+name = "gaic-rl"
+version = "0.1.0"
+description = "RL agents for Space Miners (PPO, behavior cloning)"
+readme = "README.md"
+requires-python = ">=3.11"
+dependencies = [
+    "box2d-py>=2.3.8",
+    "gymnasium>=1.2.3",
+    "numpy>=2.4.3",
+    "pygame-ce>=2.5.7",
+    "pyyaml>=6.0",
+    "stable-baselines3>=2.7.1",
+    "tensorboard>=2.20.0",
+]
+
+[project.optional-dependencies]
+dev = [
+    "pytest>=8.0",
+]
+
+[project.scripts]
+gaic-train = "gaic_rl.training.train:main"
+gaic-play = "gaic_rl.play:main"
+gaic-imitate = "gaic_rl.training.imitate:main"
+gaic-monitor = "gaic_rl.training.monitor:main"
+gaic-visualize = "gaic_rl.viz.visualizer:main"
+gaic-run = "gaic_rl.training.runner:main"
