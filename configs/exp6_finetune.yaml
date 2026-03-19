@@ -1,0 +1,46 @@
+run: exp6_finetune
+resume_from: runs/exp5_longer/model
+
+model:
+  net_arch: [256, 256]
+
+env:
+  opponent: idle
+  max_ticks: 128
+
+reward:
+  score_weight: 1.0
+  win_bonus: 10.0
+  lose_penalty: 10.0
+  shaping:
+    approach_asteroid:
+      enabled: true
+      push_range_padding: 20.0
+      scale: 30.0
+      clip: [-0.3, 0.3]
+    baseward_speed:
+      enabled: true
+      scale: 0.3
+      clip: [-0.4, 0.4]
+    score_proximity:
+      enabled: true
+      scale: 10.0
+      clip: [-0.3, 0.3]
+
+ppo:
+  n_steps: 2048
+  batch_size: 256
+  n_epochs: 4
+  gamma: 0.99
+  gae_lambda: 0.95
+  ent_coef: 0.005
+  lr: 1.0e-4
+
+phases:
+  - name: finetune
+    type: ppo
+    timesteps: 5_000_000
+    n_envs: 16
+
+checkpoint_freq: 1_000_000
+eval_episodes: 10

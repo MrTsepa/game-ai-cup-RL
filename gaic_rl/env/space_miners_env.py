@@ -10,6 +10,7 @@ from gymnasium import spaces
 
 from gaic_rl.game.space_miners import (
     SpaceMinersHardGameState,
+    BASE_COLLECTION_RADIUS_UNITS,
     GAME_WIDTH,
     GAME_HEIGHT,
     MAX_ACCELERATION,
@@ -90,6 +91,7 @@ class SpaceMinersEnv(gym.Env):
         self._prev_score_diff = 0.0
         self._prev_nearest_dist = None
         self._prev_best_baseward = None
+        self._prev_closest_to_base_dist = None
 
         if self.spawn_behind_asteroid:
             self._teleport_behind_asteroid()
@@ -98,6 +100,7 @@ class SpaceMinersEnv(gym.Env):
         # Initialize shaping baselines
         self._prev_nearest_dist = self._nearest_asteroid_dist()
         self._prev_best_baseward = self._best_baseward_speed()
+        self._prev_closest_to_base_dist = self._closest_asteroid_to_base_dist()
         return obs, {}
 
     def step(self, action):
@@ -141,7 +144,10 @@ class SpaceMinersEnv(gym.Env):
         if not terminated:
             aa = rc.shaping.approach_asteroid
             if aa.enabled:
-                curr_dist = self._nearest_asteroid_dist()
+                if aa.target == "nearest_to_base":
+                    curr_dist = self._dist_to_closest_base_asteroid()
+                else:
+                    curr_dist = self._nearest_asteroid_dist()
                 if self._prev_nearest_dist is not None and curr_dist is not None:
                     push_range = PUSH_RADIUS_UNITS + SHIP_RADIUS_UNITS + aa.push_range_padding
                     if curr_dist > push_range:
@@ -157,9 +163,22 @@ class SpaceMinersEnv(gym.Env):
                     reward += np.clip(baseward_delta * bs.scale, *bs.clip)
                 self._prev_best_baseward = curr_baseward
 
+            sp = rc.shaping.score_proximity
+            if sp.enabled:
+                curr_base_dist = self._closest_asteroid_to_base_dist()
+                if self._prev_closest_to_base_dist is not None and curr_base_dist is not None:
+                    # positive = asteroid got closer to base
+                    dist_delta = self._prev_closest_to_base_dist - curr_base_dist
+                    reward += np.clip(dist_delta / GAME_WIDTH * sp.scale, *sp.clip)
+                self._prev_closest_to_base_dist = curr_base_dist
+
         self._prev_score_diff = score_diff
 
-        return obs, reward, terminated, truncated, {}
+        info = {}
+        if terminated:
+            info["score"] = my_score
+
+        return obs, reward, terminated, truncated, info
 
     # ------------------------------------------------------------------
     # Observation (reads live Box2D bodies for performance;
@@ -253,6 +272,35 @@ class SpaceMinersEnv(gym.Env):
         sp = ship.body.position
         return min(
             math.hypot((a.body.position.x - sp.x) * PPM, (a.body.position.y - sp.y) * PPM)
+            for a in g.asteroids
+        )
+
+    def _dist_to_closest_base_asteroid(self):
+        """Distance from our ship to the asteroid closest to our base."""
+        g = self.game
+        if not g.asteroids:
+            return None
+        base_x = g.players[self.player_id].base_x * PPM
+        base_y = GAME_HEIGHT / 2
+        # Find asteroid closest to base
+        target = min(
+            g.asteroids,
+            key=lambda a: math.hypot(a.body.position.x * PPM - base_x, a.body.position.y * PPM - base_y),
+        )
+        # Return distance from ship to that asteroid
+        ship = g.players[self.player_id].ships[0]
+        sp = ship.body.position
+        return math.hypot((target.body.position.x - sp.x) * PPM, (target.body.position.y - sp.y) * PPM)
+
+    def _closest_asteroid_to_base_dist(self):
+        """Distance from our base to the nearest asteroid (game units)."""
+        g = self.game
+        if not g.asteroids:
+            return None
+        base_x = g.players[self.player_id].base_x * PPM  # game units
+        base_y = GAME_HEIGHT / 2
+        return min(
+            math.hypot(a.body.position.x * PPM - base_x, a.body.position.y * PPM - base_y)
             for a in g.asteroids
         )
 

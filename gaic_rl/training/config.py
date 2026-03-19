@@ -63,6 +63,7 @@ class ApproachAsteroidConfig:
     push_range_padding: float = 20.0
     scale: float = 5.0
     clip: tuple[float, float] = (-0.05, 0.05)
+    target: str = "nearest_to_ship"  # "nearest_to_ship" or "nearest_to_base"
 
 
 @dataclass
@@ -73,9 +74,18 @@ class BasewardSpeedConfig:
 
 
 @dataclass
+class ScoreProximityConfig:
+    """Reward for the closest-to-base asteroid getting closer to the base collection zone."""
+    enabled: bool = False
+    scale: float = 5.0
+    clip: tuple[float, float] = (-0.2, 0.2)
+
+
+@dataclass
 class ShapingConfig:
     approach_asteroid: ApproachAsteroidConfig = field(default_factory=ApproachAsteroidConfig)
     baseward_speed: BasewardSpeedConfig = field(default_factory=BasewardSpeedConfig)
+    score_proximity: ScoreProximityConfig = field(default_factory=ScoreProximityConfig)
 
 
 @dataclass
@@ -152,6 +162,7 @@ PhaseConfig = Union[BCPhaseConfig, PPOPhaseConfig]
 @dataclass
 class TrainConfig:
     run: str = "default"
+    resume_from: str | None = None  # path to model.zip to resume from
     model: ModelConfig = field(default_factory=ModelConfig)
     env: EnvConfig = field(default_factory=EnvConfig)
     reward: RewardConfig = field(default_factory=RewardConfig)

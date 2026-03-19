@@ -4,12 +4,32 @@ import argparse
 import json
 from pathlib import Path
 
+import numpy as np
+
 from stable_baselines3 import PPO
-from stable_baselines3.common.callbacks import CheckpointCallback
+from stable_baselines3.common.callbacks import BaseCallback, CheckpointCallback
 from stable_baselines3.common.env_util import make_vec_env
 from stable_baselines3.common.evaluation import evaluate_policy
 from stable_baselines3.common.monitor import Monitor
 from stable_baselines3.common.vec_env import SubprocVecEnv
+
+
+class ScoreLoggingCallback(BaseCallback):
+    """Log actual game scores to TensorBoard (independent of reward shaping)."""
+
+    def __init__(self, verbose=0):
+        super().__init__(verbose)
+        self._episode_scores = []
+
+    def _on_step(self) -> bool:
+        for info in self.locals.get("infos", []):
+            if "score" in info:
+                self._episode_scores.append(info["score"])
+        if len(self._episode_scores) >= 10:
+            self.logger.record("rollout/ep_score_mean", np.mean(self._episode_scores))
+            self.logger.record("rollout/ep_scored_frac", np.mean([s > 0 for s in self._episode_scores]))
+            self._episode_scores = []
+        return True
 
 from gaic_rl.env import SpaceMinersEnv
 from gaic_rl.training.config import (
@@ -99,10 +119,13 @@ def run_ppo_phase(phase: PPOPhaseConfig, model, config: TrainConfig, run_dir: Pa
         name_prefix=phase.name,
     )
 
+    score_cb = ScoreLoggingCallback()
+    callbacks = [checkpoint_cb, score_cb]
+
     print(f"[{phase.name}] PPO training: {phase.timesteps} steps, {phase.n_envs} envs")
     model.learn(
         total_timesteps=phase.timesteps,
-        callback=checkpoint_cb,
+        callback=callbacks,
         tb_log_name=phase.name,
         reset_num_timesteps=True,
     )
@@ -123,6 +146,10 @@ def run_training(config: TrainConfig):
         return
 
     model = None
+    if config.resume_from:
+        print(f"Resuming from {config.resume_from}")
+        model = PPO.load(config.resume_from)
+
     for phase in config.phases:
         if isinstance(phase, BCPhaseConfig):
             model = run_bc_phase(phase, model, config, run_dir)

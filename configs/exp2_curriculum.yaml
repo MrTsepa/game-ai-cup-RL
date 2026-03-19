@@ -1,0 +1,50 @@
+run: exp2_curriculum
+
+model:
+  net_arch: [256, 256]
+
+env:
+  opponent: idle
+  max_ticks: 128
+
+reward:
+  score_weight: 1.0
+  win_bonus: 10.0
+  lose_penalty: 10.0
+  shaping:
+    approach_asteroid:
+      enabled: true
+      push_range_padding: 20.0
+      scale: 20.0
+      clip: [-0.2, 0.2]
+    baseward_speed:
+      enabled: true
+      scale: 0.2
+      clip: [-0.3, 0.3]
+
+ppo:
+  n_steps: 2048
+  batch_size: 256
+  n_epochs: 4
+  gamma: 0.99
+  gae_lambda: 0.95
+  ent_coef: 0.01
+  lr: 3.0e-4
+
+phases:
+  - name: push_skill
+    type: ppo
+    timesteps: 1_000_000
+    n_envs: 16
+    env:
+      spawn_behind_asteroid: true
+
+  - name: full_task
+    type: ppo
+    timesteps: 3_000_000
+    n_envs: 16
+    env:
+      spawn_behind_asteroid: false
+
+checkpoint_freq: 500_000
+eval_episodes: 10
