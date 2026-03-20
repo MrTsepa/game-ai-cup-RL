@@ -428,5 +428,61 @@ class SpaceMinersEnv(gym.Env):
                 for i in range(self.num_ships)
             ]
             return {"commands": commands}
+        elif self.opponent == "collector":
+            return self._collector_action()
         else:
             raise ValueError(f"Unknown opponent: {self.opponent}")
+
+    def _collector_action(self):
+        """Greedy collector bot: navigate to nearest asteroid, push toward base."""
+        g = self.game
+        opp = g.players[self.opp_id]
+        base_x = opp.base_x * PPM  # opponent's base in game units
+        base_y = GAME_HEIGHT / 2
+        commands = []
+
+        for ship in opp.ships:
+            sx = ship.body.position.x * PPM
+            sy = ship.body.position.y * PPM
+
+            if not g.asteroids:
+                commands.append({"ship_id": ship.id, "acceleration": {"x": 0, "y": 0}, "push": False})
+                continue
+
+            # Find closest asteroid
+            closest = min(g.asteroids, key=lambda a: math.hypot(
+                a.body.position.x * PPM - sx, a.body.position.y * PPM - sy))
+            ax_pos = closest.body.position.x * PPM
+            ay_pos = closest.body.position.y * PPM
+            dist = math.hypot(ax_pos - sx, ay_pos - sy)
+
+            if dist < PUSH_RADIUS_UNITS + SHIP_RADIUS_UNITS:
+                # In push range: position behind asteroid (opposite side from base) and push
+                vec_x = base_x - ax_pos
+                vec_y = base_y - ay_pos
+                mag = math.hypot(vec_x, vec_y) or 1.0
+                # Target: slightly behind asteroid relative to base
+                target_x = ax_pos - vec_x / mag * 20
+                target_y = ay_pos - vec_y / mag * 20
+                acc_x = (target_x - sx)
+                acc_y = (target_y - sy)
+                mag = math.hypot(acc_x, acc_y) or 1.0
+                acc_x = acc_x / mag * MAX_ACCELERATION
+                acc_y = acc_y / mag * MAX_ACCELERATION
+                push = True
+            else:
+                # Navigate toward asteroid
+                acc_x = (ax_pos - sx)
+                acc_y = (ay_pos - sy)
+                mag = math.hypot(acc_x, acc_y) or 1.0
+                acc_x = acc_x / mag * MAX_ACCELERATION
+                acc_y = acc_y / mag * MAX_ACCELERATION
+                push = False
+
+            commands.append({
+                "ship_id": ship.id,
+                "acceleration": {"x": float(acc_x), "y": float(acc_y)},
+                "push": push,
+            })
+
+        return {"commands": commands}

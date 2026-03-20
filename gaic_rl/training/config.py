@@ -170,7 +170,8 @@ class TrainConfig:
     ppo: PPOConfig = field(default_factory=PPOConfig)
     phases: list[PhaseConfig] = field(default_factory=list)
     checkpoint_freq: int = 50_000
-    eval_episodes: int = 10
+    eval_episodes: int = 50
+    log_window: int = 100  # episodes per TB data point for custom metrics
 
 
 # ---------------------------------------------------------------------------

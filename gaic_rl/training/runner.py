@@ -17,8 +17,9 @@ from stable_baselines3.common.vec_env import SubprocVecEnv
 class ScoreLoggingCallback(BaseCallback):
     """Log actual game scores to TensorBoard (independent of reward shaping)."""
 
-    def __init__(self, verbose=0):
+    def __init__(self, log_window: int = 100, verbose=0):
         super().__init__(verbose)
+        self._log_window = log_window
         self._episode_scores = []
         self._episode_margins = []
 
@@ -28,11 +29,11 @@ class ScoreLoggingCallback(BaseCallback):
                 self._episode_scores.append(info["score"])
             if "score_margin" in info:
                 self._episode_margins.append(info["score_margin"])
-        if len(self._episode_scores) >= 10:
+        if len(self._episode_scores) >= self._log_window:
             self.logger.record("rollout/ep_score_mean", np.mean(self._episode_scores))
             self.logger.record("rollout/ep_scored_frac", np.mean([s > 0 for s in self._episode_scores]))
             self._episode_scores = []
-        if len(self._episode_margins) >= 10:
+        if len(self._episode_margins) >= self._log_window:
             self.logger.record("rollout/ep_score_margin", np.mean(self._episode_margins))
             self.logger.record("rollout/ep_win_frac", np.mean([m > 0 for m in self._episode_margins]))
             self._episode_margins = []
@@ -121,7 +122,7 @@ def run_ppo_phase(phase: PPOPhaseConfig, model, config: TrainConfig, run_dir: Pa
         name_prefix=phase.name,
     )
 
-    score_cb = ScoreLoggingCallback()
+    score_cb = ScoreLoggingCallback(log_window=config.log_window)
     callbacks = [checkpoint_cb, score_cb]
 
     print(f"[{phase.name}] PPO training: {phase.timesteps} steps, {phase.n_envs} envs")
