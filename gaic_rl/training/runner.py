@@ -50,6 +50,7 @@ from gaic_rl.training.config import (
     resolve_reward,
     _asdict_clean,
 )
+from gaic_rl.env.multi_ship_vec_env import MultiShipVecEnv
 from gaic_rl.training.imitate import behavior_clone, parse_all_replays
 
 
@@ -93,7 +94,13 @@ def run_ppo_phase(phase: PPOPhaseConfig, model, config: TrainConfig, run_dir: Pa
     reward_cfg = resolve_reward(phase, config)
     ppo_cfg = resolve_ppo(phase, config)
 
-    vec_env = make_vec_env(_make_env(env_cfg, reward_cfg), n_envs=phase.n_envs, vec_env_cls=SubprocVecEnv)
+    if env_cfg.multi_ship_vec and env_cfg.num_ships > 1:
+        env_fns = [_make_env(env_cfg, reward_cfg) for _ in range(phase.n_envs)]
+        vec_env = MultiShipVecEnv(env_fns, num_ships=env_cfg.num_ships)
+        effective_n_envs = phase.n_envs * env_cfg.num_ships
+        print(f"  MultiShipVecEnv: {phase.n_envs} games × {env_cfg.num_ships} ships = {effective_n_envs} virtual envs")
+    else:
+        vec_env = make_vec_env(_make_env(env_cfg, reward_cfg), n_envs=phase.n_envs, vec_env_cls=SubprocVecEnv)
 
     policy_kwargs = dict(net_arch=dict(pi=config.model.net_arch, vf=config.model.net_arch))
     old_policy_state = model.policy.state_dict() if model is not None else None

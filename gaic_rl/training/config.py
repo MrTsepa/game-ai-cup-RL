@@ -106,6 +106,7 @@ class EnvConfig:
     max_ticks: int = 500
     num_ships: int = 1
     obs_mode: str = "default"  # "default", "enriched", "ego"
+    multi_ship_vec: bool = False  # True: parallel MultiShipVecEnv, False: cycling (legacy)
     spawn_behind_asteroid: bool = False
 
 
