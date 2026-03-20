@@ -19,7 +19,7 @@ from gaic_rl.game.space_miners import (
     SHIP_RADIUS_UNITS,
     PUSH_RADIUS_UNITS,
 )
-from gaic_rl.env.observation import MAX_ASTEROIDS, obs_dim
+from gaic_rl.env.observation import MAX_ASTEROIDS, obs_dim, build_obs_from_dict
 from gaic_rl.training.config import RewardConfig
 from Box2D import b2Vec2
 
@@ -43,6 +43,7 @@ class SpaceMinersEnv(gym.Env):
         opponent: str = "random",
         max_ticks: int = 1000,
         num_ships: int = 1,
+        obs_mode: str = "default",
         player_id: int = 0,
         render_mode: Optional[str] = None,
         reward_config: RewardConfig | None = None,
@@ -53,12 +54,13 @@ class SpaceMinersEnv(gym.Env):
         self.opp_id = 1 - player_id
         self.max_ticks = max_ticks
         self.num_ships = num_ships
+        self.obs_mode = obs_mode
         self.opponent = opponent
         self.render_mode = render_mode
         self.reward_config = reward_config or RewardConfig()
         self.spawn_behind_asteroid = spawn_behind_asteroid
 
-        self._obs_dim = obs_dim(num_ships)
+        self._obs_dim = obs_dim(num_ships, obs_mode)
         self.observation_space = spaces.Box(
             low=-1.0, high=1.0, shape=(self._obs_dim,), dtype=np.float32
         )
@@ -228,72 +230,53 @@ class SpaceMinersEnv(gym.Env):
     # ------------------------------------------------------------------
 
     def _get_obs(self, ship_idx):
+        if self.obs_mode != "default":
+            # Use dict-based builder for enriched/ego modes
+            state_dict = self.game.to_dict()
+            return build_obs_from_dict(
+                state_dict, self.player_id, self.max_ticks,
+                ship_idx=ship_idx, num_ships=self.num_ships, obs_mode=self.obs_mode,
+            )
+
+        # Fast Box2D path for default mode
         g = self.game
         obs = np.zeros(self._obs_dim, dtype=np.float32)
         idx = 0
 
-        # Turn fraction
-        obs[idx] = g.tick / self.max_ticks
-        idx += 1
+        obs[idx] = g.tick / self.max_ticks; idx += 1
 
-        # Score difference (normalized)
         my_score = g.players[self.player_id].score
         opp_score = g.players[self.opp_id].score
-        obs[idx] = np.clip((my_score - opp_score) / 100.0, -1, 1)
-        idx += 1
+        obs[idx] = np.clip((my_score - opp_score) / 100.0, -1, 1); idx += 1
 
-        # My ship
         ship = g.players[self.player_id].ships[ship_idx]
         my_pos = self._body_pos(ship)
-        obs[idx : idx + 4] = self._ship_features(ship)
-        idx += 4
+        obs[idx:idx+4] = self._ship_features(ship); idx += 4
 
-        # Friendly ships (sorted by distance)
         friendly = [s for i, s in enumerate(g.players[self.player_id].ships) if i != ship_idx]
-        friendly.sort(
-            key=lambda s: math.hypot(
-                s.body.position.x * 10 - my_pos[0],
-                s.body.position.y * 10 - my_pos[1],
-            )
-        )
+        friendly.sort(key=lambda s: math.hypot(s.body.position.x*10 - my_pos[0], s.body.position.y*10 - my_pos[1]))
         for i in range(self.num_ships - 1):
             if i < len(friendly):
-                obs[idx : idx + 4] = self._ship_features(friendly[i])
+                obs[idx:idx+4] = self._ship_features(friendly[i])
             idx += 4
 
-        # Opponent ships (sorted by distance)
-        opp_ships = sorted(
-            g.players[self.opp_id].ships,
-            key=lambda s: math.hypot(
-                s.body.position.x * 10 - my_pos[0],
-                s.body.position.y * 10 - my_pos[1],
-            ),
-        )
+        opp_ships = sorted(g.players[self.opp_id].ships, key=lambda s: math.hypot(s.body.position.x*10 - my_pos[0], s.body.position.y*10 - my_pos[1]))
         for i in range(self.num_ships):
             if i < len(opp_ships):
-                obs[idx : idx + 4] = self._ship_features(opp_ships[i])
+                obs[idx:idx+4] = self._ship_features(opp_ships[i])
             idx += 4
 
-        # Asteroids (sorted by distance to my ship)
-        asteroids_sorted = sorted(
-            g.asteroids,
-            key=lambda a: math.hypot(
-                a.body.position.x * 10 - my_pos[0],
-                a.body.position.y * 10 - my_pos[1],
-            ),
-        )
-
+        asteroids_sorted = sorted(g.asteroids, key=lambda a: math.hypot(a.body.position.x*10 - my_pos[0], a.body.position.y*10 - my_pos[1]))
         for i in range(MAX_ASTEROIDS):
             base = idx + i * 6
             if i < len(asteroids_sorted):
                 a = asteroids_sorted[i]
-                obs[base] = 1.0  # exists
-                obs[base + 1] = a.body.position.x * 10 / GAME_WIDTH * 2 - 1
-                obs[base + 2] = a.body.position.y * 10 / GAME_HEIGHT * 2 - 1
-                obs[base + 3] = np.clip(a.body.linearVelocity.x * 10 * 0.1 / MAX_VELOCITY, -1, 1)
-                obs[base + 4] = np.clip(a.body.linearVelocity.y * 10 * 0.1 / MAX_VELOCITY, -1, 1)
-                size_map = {"small": -1.0, "medium": 0.0, "large": 1.0}
-                obs[base + 5] = size_map[a.size]
+                obs[base] = 1.0
+                obs[base+1] = a.body.position.x * 10 / GAME_WIDTH * 2 - 1
+                obs[base+2] = a.body.position.y * 10 / GAME_HEIGHT * 2 - 1
+                obs[base+3] = np.clip(a.body.linearVelocity.x * 10 * 0.1 / MAX_VELOCITY, -1, 1)
+                obs[base+4] = np.clip(a.body.linearVelocity.y * 10 * 0.1 / MAX_VELOCITY, -1, 1)
+                obs[base+5] = {"small": -1.0, "medium": 0.0, "large": 1.0}[a.size]
 
         return obs
 

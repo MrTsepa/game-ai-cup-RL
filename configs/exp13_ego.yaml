@@ -1,0 +1,40 @@
+run: exp13_ego
+
+model:
+  net_arch: [256, 256]
+
+env:
+  opponent: collector
+  max_ticks: 1000
+  num_ships: 3
+  obs_mode: ego
+
+reward:
+  score_weight: 3.0
+  win_bonus: 50.0
+  lose_penalty: 50.0
+  shaping:
+    approach_asteroid:
+      enabled: false
+    baseward_speed:
+      enabled: false
+    score_proximity:
+      enabled: false
+
+ppo:
+  n_steps: 6144
+  batch_size: 512
+  n_epochs: 4
+  gamma: 0.995
+  gae_lambda: 0.95
+  ent_coef: 0.02
+  lr: 3.0e-4
+
+phases:
+  - name: train
+    type: ppo
+    timesteps: 15_000_000
+    n_envs: 16
+
+checkpoint_freq: 2_000_000
+eval_episodes: 50

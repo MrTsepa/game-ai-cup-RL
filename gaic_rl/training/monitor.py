@@ -5,9 +5,9 @@ from stable_baselines3 import PPO
 from gaic_rl.env import SpaceMinersEnv
 
 
-def check_scores(model_path, n_games=50, max_ticks=128, num_ships=1, opponent="idle"):
+def check_scores(model_path, n_games=50, max_ticks=128, num_ships=1, opponent="idle", obs_mode="default"):
     model = PPO.load(model_path)
-    env = SpaceMinersEnv(opponent=opponent, max_ticks=max_ticks, num_ships=num_ships)
+    env = SpaceMinersEnv(opponent=opponent, max_ticks=max_ticks, num_ships=num_ships, obs_mode=obs_mode)
 
     scores = []
     for i in range(n_games):
@@ -25,10 +25,10 @@ def check_scores(model_path, n_games=50, max_ticks=128, num_ships=1, opponent="i
     return avg
 
 
-def check_winrate(model_path, n_games=50, max_ticks=1000, num_ships=3, opponent="random"):
+def check_winrate(model_path, n_games=50, max_ticks=1000, num_ships=3, opponent="random", obs_mode="default"):
     """Evaluate win rate in full games (3v3 vs random opponent)."""
     model = PPO.load(model_path)
-    env = SpaceMinersEnv(opponent=opponent, max_ticks=max_ticks, num_ships=num_ships)
+    env = SpaceMinersEnv(opponent=opponent, max_ticks=max_ticks, num_ships=num_ships, obs_mode=obs_mode)
 
     wins, losses, draws = 0, 0, 0
     my_scores, opp_scores = [], []

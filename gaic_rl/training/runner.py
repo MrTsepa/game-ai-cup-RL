@@ -60,6 +60,7 @@ def _make_env(env_cfg, reward_cfg):
             opponent=env_cfg.opponent,
             max_ticks=env_cfg.max_ticks,
             num_ships=env_cfg.num_ships,
+            obs_mode=env_cfg.obs_mode,
             spawn_behind_asteroid=env_cfg.spawn_behind_asteroid,
             reward_config=reward_cfg,
         )
@@ -173,6 +174,7 @@ def run_training(config: TrainConfig):
             opponent=config.env.opponent,
             max_ticks=config.env.max_ticks,
             num_ships=config.env.num_ships,
+            obs_mode=config.env.obs_mode,
         ))
         mean_reward, std_reward = evaluate_policy(model, eval_env, n_eval_episodes=config.eval_episodes)
         print(f"Eval: mean_reward={mean_reward:.2f} +/- {std_reward:.2f}")

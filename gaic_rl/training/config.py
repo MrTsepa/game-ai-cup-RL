@@ -105,6 +105,7 @@ class EnvConfig:
     opponent: str = "idle"
     max_ticks: int = 500
     num_ships: int = 1
+    obs_mode: str = "default"  # "default", "enriched", "ego"
     spawn_behind_asteroid: bool = False
 
 
