@@ -3,7 +3,7 @@
 import pytest
 import numpy as np
 from gymnasium.utils.env_checker import check_env
-from gaic_rl.env import SpaceMinersEnv
+from gaic_rl.env import SpaceMinersEnv, obs_dim
 from gaic_rl.training.config import (
     RewardConfig,
     ShapingConfig,
@@ -57,7 +57,7 @@ def _no_shaping_config():
 
 
 def test_default_reward_config_matches_shaped():
-    """Default RewardConfig() produces rewards identical to the old reward_shaping=True."""
+    """Default RewardConfig() produces rewards with shaping components."""
     env = SpaceMinersEnv(opponent="idle", max_ticks=20, reward_config=RewardConfig())
     env.reset(seed=42)
 
@@ -71,7 +71,6 @@ def test_default_reward_config_matches_shaped():
             has_nonzero = True
         if t:
             break
-    # With shaping enabled, we expect at least some non-zero rewards from shaping
     assert has_nonzero
 
 
@@ -97,22 +96,10 @@ def test_all_shaping_disabled():
             break
 
     assert len(rewards_shaped) == len(rewards_unshaped)
-    # Unshaped rewards should only differ from shaped by shaping components
-    # They should be equal or smaller in magnitude (no shaping added)
-    for rs, ru in zip(rewards_shaped, rewards_unshaped):
-        # If no scoring event, unshaped should be zero
-        # Shaped may have small shaping values
-        if ru == 0:
-            # Shaped can be non-zero due to shaping, or also zero
-            pass
-        else:
-            # Both have the same scoring/terminal component
-            pass
 
 
 def test_reward_config_defaults_produce_same_as_old_shaping():
     """RewardConfig() defaults produce identical rewards to the old hardcoded shaping."""
-    # Run with default RewardConfig and verify the constants match
     rc = RewardConfig()
     env = SpaceMinersEnv(opponent="idle", max_ticks=20, reward_config=rc)
     assert env.reward_config.score_weight == 1.0
@@ -132,3 +119,72 @@ def test_no_reward_config_uses_defaults():
     env = SpaceMinersEnv(opponent="idle", max_ticks=10)
     assert env.reward_config.shaping.approach_asteroid.enabled is True
     assert env.reward_config.shaping.baseward_speed.enabled is True
+
+
+# ------------------------------------------------------------------
+# Multi-ship tests
+# ------------------------------------------------------------------
+
+def test_multi_ship_obs_dim():
+    """3-ship env has correct observation dimension."""
+    env = SpaceMinersEnv(opponent="idle", max_ticks=100, num_ships=3)
+    obs, _ = env.reset(seed=42)
+    expected_dim = obs_dim(3)  # 146
+    assert obs.shape == (expected_dim,)
+    assert expected_dim == 146
+
+
+def test_multi_ship_cycling():
+    """3-ship env cycles through ships, game steps every 3rd call."""
+    env = SpaceMinersEnv(opponent="idle", max_ticks=10, num_ships=3)
+    env.reset(seed=42)
+
+    tick_before = env.game.tick
+    # Ship 0 — no game step
+    _, r0, t0, _, _ = env.step(env.action_space.sample())
+    assert env.game.tick == tick_before  # game hasn't stepped
+    assert r0 == 0.0  # no reward yet
+    assert not t0
+
+    # Ship 1 — no game step
+    _, r1, t1, _, _ = env.step(env.action_space.sample())
+    assert env.game.tick == tick_before
+    assert r1 == 0.0
+    assert not t1
+
+    # Ship 2 — game steps
+    _, r2, t2, _, _ = env.step(env.action_space.sample())
+    assert env.game.tick == tick_before + 1  # game stepped
+
+
+def test_multi_ship_episode_length():
+    """3-ship env runs for num_ships * max_ticks steps."""
+    env = SpaceMinersEnv(opponent="idle", max_ticks=20, num_ships=3)
+    env.reset(seed=42)
+
+    steps = 0
+    for _ in range(200):
+        _, _, terminated, _, _ = env.step(env.action_space.sample())
+        steps += 1
+        if terminated:
+            break
+    assert steps == 60  # 20 ticks * 3 ships
+
+
+def test_multi_ship_gymnasium_compliance():
+    """3-ship env passes Gymnasium check."""
+    env = SpaceMinersEnv(opponent="random", num_ships=3, max_ticks=50)
+    check_env(env, skip_render_check=True)
+
+
+def test_multi_ship_score_in_info():
+    """Score appears in info dict at episode end."""
+    env = SpaceMinersEnv(opponent="idle", max_ticks=10, num_ships=3)
+    env.reset(seed=42)
+
+    info = {}
+    for _ in range(100):
+        _, _, terminated, _, info = env.step(env.action_space.sample())
+        if terminated:
+            break
+    assert "score" in info

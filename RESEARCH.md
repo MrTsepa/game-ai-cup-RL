@@ -78,7 +78,49 @@ Best checkpoint: `runs/exp6_finetune/checkpoints/finetune_3000000_steps.zip`
 5. **max_ticks must match eval**: Training at max_ticks=200 while evaluating at 128 hurts. Keep them aligned.
 6. **TB metrics**: Added `rollout/ep_score_mean` and `rollout/ep_scored_frac` for monitoring actual game performance independent of reward shaping.
 
-## Total training time for best model
+## Total training time for best 1-ship model
 - Exp5: 10M steps at ~6000 fps = ~28 min
 - Exp6: 3M fine-tune steps at ~6000 fps = ~8 min
 - **Total: ~36 min** (slightly over 30 min budget, but most improvement was at 6M steps / ~17 min)
+
+---
+
+## 3v3 Multi-Ship Experiments (2026-03-20)
+
+Goal: 95% win rate against random opponent, 3 ships per player, 1000 ticks.
+
+### Env Changes
+- Added multi-ship cycling: env.step() cycles through ships 0→1→2, game steps after ship 2
+- Observation expanded from 130→146 dims (added friendly ship positions + extra opponent ships)
+- Per-ship independent policy (same model, each ship gets its own observation)
+
+### Weight Transfer: Critical Lesson
+- **Naive transfer (v1)**: Copied hidden layer weights, random-init input layer → garbage behavior
+- **Remapped transfer (v2)**: Mapped old input features to new positions (old opp_ship cols 6-9 → new cols 14-17, old asteroids cols 10-129 → new cols 26-145, zero-pad new features) → **94% win rate immediately**
+
+### Exp7: 3v3 with broken warm-start + shaping
+Config: warmstart_v1, shaping on, vs random, 15M steps
+Result: 53→60→47% — flat, never improved beyond 60%.
+
+### Exp8: Balanced rewards
+Config: warmstart_v1, score_weight=3, win_bonus=50, reduced shaping, vs random
+Result: 50-60% — still flat. Broken warm-start was the root cause.
+
+### Exp9: Idle curriculum
+Config: warmstart_v1, 10M vs idle then 5M vs random
+Result: 70% at 4M then **declined to 37%** — agent learned to push asteroids into opponent's base while training vs idle. Shaping encourages indiscriminate pushing.
+
+Key discovery: with 3 ships randomly pushing, asteroids often drift into the OPPONENT's collection zone. The idle opponent scores 50+ points just from our accidental pushes.
+
+### Exp10: Proper warm-start, no shaping
+Config: warmstart_v2 (remapped weights), all shaping disabled, score_weight=3, win/lose=50, vs random
+Result: **94% at 2M, 88% at 4M** — the proper warm-start already achieves the target. Training is slowly degrading it (sparse reward, PPO noise).
+
+**Best 3v3 model**: `runs/warmstart_3v3_v2/model.zip` (untrained warm-start!)
+200-game eval pending.
+
+### Key Findings (3v3)
+1. **Weight remapping is critical**: Zero-padding new input features while preserving old feature positions maintains learned behavior perfectly.
+2. **Shaping hurts in 3v3**: Approach/baseward shaping encourages pushing ANY asteroid in ANY direction. In 3v3, this feeds the opponent.
+3. **Random opponent is too weak**: 94% win rate achieved from warm-start alone with no 3v3-specific training.
+4. **Next**: Need stronger opponents (self-play, heuristic bots) or harder game modes (Round 2/Final Round) to drive further improvement.

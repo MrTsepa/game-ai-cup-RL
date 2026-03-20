@@ -104,6 +104,7 @@ class RewardConfig:
 class EnvConfig:
     opponent: str = "idle"
     max_ticks: int = 500
+    num_ships: int = 1
     spawn_behind_asteroid: bool = False
 
 

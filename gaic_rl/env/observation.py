@@ -13,9 +13,22 @@ import numpy as np
 from gaic_rl.game.space_miners import GAME_WIDTH, GAME_HEIGHT, MAX_VELOCITY
 
 MAX_ASTEROIDS = 20
-OBS_DIM = 1 + 1 + 4 + 4 + MAX_ASTEROIDS * 6  # 130
 
 SIZE_MAP = {"small": -1.0, "medium": 0.0, "large": 1.0}
+
+
+def obs_dim(num_ships: int = 1) -> int:
+    """Observation vector size for a given number of ships per player.
+
+    Layout: turn_frac(1) + score_diff(1) + my_ship(4)
+            + friendly_ships((num_ships-1)*4) + opp_ships(num_ships*4)
+            + asteroids(MAX_ASTEROIDS*6)
+    """
+    return 1 + 1 + 4 + (num_ships - 1) * 4 + num_ships * 4 + MAX_ASTEROIDS * 6
+
+
+# Backward compat constant for 1-ship case
+OBS_DIM = obs_dim(1)  # 130
 
 
 def _ship_features_from_dict(ship):
@@ -28,7 +41,7 @@ def _ship_features_from_dict(ship):
     ]
 
 
-def build_obs_from_dict(state, player_id, max_ticks, ship_idx=0):
+def build_obs_from_dict(state, player_id, max_ticks, ship_idx=0, num_ships=1):
     """Build observation vector from a serialized game state dict.
 
     Args:
@@ -36,9 +49,10 @@ def build_obs_from_dict(state, player_id, max_ticks, ship_idx=0):
         player_id: Which player's perspective to build the obs for.
         max_ticks: Maximum ticks in the episode (for turn fraction).
         ship_idx: Which of the player's ships to observe (default 0).
+        num_ships: Number of ships per player (affects obs layout).
 
     Returns:
-        np.ndarray of shape (OBS_DIM,) or None if ship_idx is out of range.
+        np.ndarray of shape (obs_dim(num_ships),) or None if ship_idx is out of range.
     """
     opp_id = 1 - player_id
     my_ships = state["players"][player_id]["ships"]
@@ -48,8 +62,8 @@ def build_obs_from_dict(state, player_id, max_ticks, ship_idx=0):
         return None
 
     ship = my_ships[ship_idx]
-
-    obs = np.zeros(OBS_DIM, dtype=np.float32)
+    dim = obs_dim(num_ships)
+    obs = np.zeros(dim, dtype=np.float32)
     idx = 0
 
     # Turn fraction
@@ -63,21 +77,30 @@ def build_obs_from_dict(state, player_id, max_ticks, ship_idx=0):
     idx += 1
 
     # My ship
+    my_x = ship["position"]["x"]
+    my_y = ship["position"]["y"]
     obs[idx : idx + 4] = _ship_features_from_dict(ship)
     idx += 4
 
-    # Nearest opponent ship
-    my_x = ship["position"]["x"]
-    my_y = ship["position"]["y"]
-    if opp_ships:
-        nearest_opp = min(
-            opp_ships,
-            key=lambda s: math.hypot(
-                s["position"]["x"] - my_x, s["position"]["y"] - my_y
-            ),
-        )
-        obs[idx : idx + 4] = _ship_features_from_dict(nearest_opp)
-    idx += 4
+    # Friendly ships (sorted by distance to my ship)
+    friendly = [s for i, s in enumerate(my_ships) if i != ship_idx]
+    friendly.sort(
+        key=lambda s: math.hypot(s["position"]["x"] - my_x, s["position"]["y"] - my_y)
+    )
+    for i in range(num_ships - 1):
+        if i < len(friendly):
+            obs[idx : idx + 4] = _ship_features_from_dict(friendly[i])
+        idx += 4
+
+    # Opponent ships (sorted by distance to my ship)
+    opp_sorted = sorted(
+        opp_ships,
+        key=lambda s: math.hypot(s["position"]["x"] - my_x, s["position"]["y"] - my_y),
+    )
+    for i in range(num_ships):
+        if i < len(opp_sorted):
+            obs[idx : idx + 4] = _ship_features_from_dict(opp_sorted[i])
+        idx += 4
 
     # Asteroids sorted by distance to this ship
     asteroids = sorted(

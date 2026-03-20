@@ -19,22 +19,21 @@ from gaic_rl.game.space_miners import (
     SHIP_RADIUS_UNITS,
     PUSH_RADIUS_UNITS,
 )
-from gaic_rl.env.observation import MAX_ASTEROIDS, OBS_DIM
+from gaic_rl.env.observation import MAX_ASTEROIDS, obs_dim
 from gaic_rl.training.config import RewardConfig
 from Box2D import b2Vec2
 
 
 class SpaceMinersEnv(gym.Env):
     """
-    Single-ship Space Miners environment.
+    Multi-ship Space Miners environment with per-ship cycling.
 
-    Observation (normalized to ~[-1, 1]):
-        - turn_frac:          1   (tick / max_ticks)
-        - score_diff:         1   ((my - opp) / 100)
-        - my_ship:            4   (x, y, vx, vy)
-        - opp_ship:           4   (x, y, vx, vy)
-        - asteroids:          MAX_ASTEROIDS * 6  (exists, x, y, vx, vy, size)
-        Total = 130
+    With num_ships=3, the env cycles through ships on each step():
+      step(action_ship0) → obs for ship 1, reward=0
+      step(action_ship1) → obs for ship 2, reward=0
+      step(action_ship2) → game steps, obs for ship 0, reward=full
+
+    This gives 3x training data per game tick with a shared policy.
     """
 
     metadata = {"render_modes": ["human"]}
@@ -43,6 +42,7 @@ class SpaceMinersEnv(gym.Env):
         self,
         opponent: str = "random",
         max_ticks: int = 1000,
+        num_ships: int = 1,
         player_id: int = 0,
         render_mode: Optional[str] = None,
         reward_config: RewardConfig | None = None,
@@ -52,16 +52,18 @@ class SpaceMinersEnv(gym.Env):
         self.player_id = player_id
         self.opp_id = 1 - player_id
         self.max_ticks = max_ticks
+        self.num_ships = num_ships
         self.opponent = opponent
         self.render_mode = render_mode
         self.reward_config = reward_config or RewardConfig()
         self.spawn_behind_asteroid = spawn_behind_asteroid
 
+        self._obs_dim = obs_dim(num_ships)
         self.observation_space = spaces.Box(
-            low=-1.0, high=1.0, shape=(OBS_DIM,), dtype=np.float32
+            low=-1.0, high=1.0, shape=(self._obs_dim,), dtype=np.float32
         )
 
-        # ax, ay, push — all in [-1, 1]
+        # ax, ay, push — all in [-1, 1], per ship
         self.action_space = spaces.Box(
             low=-1.0, high=1.0, shape=(3,), dtype=np.float32
         )
@@ -70,6 +72,15 @@ class SpaceMinersEnv(gym.Env):
         self._logger.setLevel(logging.ERROR)
         self.game: Optional[SpaceMinersHardGameState] = None
         self._prev_score_diff = 0.0
+
+        # Multi-ship cycling state
+        self._current_ship = 0
+        self._pending_actions: list = [None] * num_ships
+
+        # Per-ship shaping baselines
+        self._prev_nearest_dist: list = [None] * num_ships
+        self._prev_best_baseward: list = [None] * num_ships
+        self._prev_closest_to_base_dist: list = [None] * num_ships
 
     # ------------------------------------------------------------------
     # Gym API
@@ -83,24 +94,27 @@ class SpaceMinersEnv(gym.Env):
                 "preset": "Round 1",
                 "max_ticks": self.max_ticks,
                 "seed": int(game_seed),
-                "p0_ships": 1,
-                "p1_ships": 1,
+                "p0_ships": self.num_ships,
+                "p1_ships": self.num_ships,
             },
             logger=self._logger,
         )
         self._prev_score_diff = 0.0
-        self._prev_nearest_dist = None
-        self._prev_best_baseward = None
-        self._prev_closest_to_base_dist = None
+        self._current_ship = 0
+        self._pending_actions = [None] * self.num_ships
 
         if self.spawn_behind_asteroid:
-            self._teleport_behind_asteroid()
+            for i in range(self.num_ships):
+                self._teleport_behind_asteroid(i)
 
-        obs = self._get_obs()
-        # Initialize shaping baselines
-        self._prev_nearest_dist = self._nearest_asteroid_dist()
-        self._prev_best_baseward = self._best_baseward_speed()
-        self._prev_closest_to_base_dist = self._closest_asteroid_to_base_dist()
+        obs = self._get_obs(0)
+
+        # Initialize per-ship shaping baselines
+        for i in range(self.num_ships):
+            self._prev_nearest_dist[i] = self._nearest_asteroid_dist(i)
+            self._prev_best_baseward[i] = self._best_baseward_speed()
+            self._prev_closest_to_base_dist[i] = self._closest_asteroid_to_base_dist()
+
         return obs, {}
 
     def step(self, action):
@@ -108,20 +122,45 @@ class SpaceMinersEnv(gym.Env):
         ay = float(np.clip(action[1], -1, 1)) * MAX_ACCELERATION
         push = bool(action[2] > 0)
 
-        my_action = self._make_action(self.player_id, ax, ay, push)
-        opp_action = self._get_opponent_action()
+        # Store action for current ship
+        self._pending_actions[self._current_ship] = (ax, ay, push)
+        self._current_ship += 1
 
-        actions = [None, None]
-        actions[self.player_id] = my_action
-        actions[self.opp_id] = opp_action
+        game_stepped = False
+        if self._current_ship >= self.num_ships:
+            # All ships have acted — step the game
+            my_action = self._make_multi_action(self.player_id, self._pending_actions)
+            opp_action = self._get_opponent_action()
 
-        self.game.update(actions)
+            actions = [None, None]
+            actions[self.player_id] = my_action
+            actions[self.opp_id] = opp_action
 
-        obs = self._get_obs()
-        terminated = self.game.is_game_over()
-        truncated = False
+            self.game.update(actions)
+            self._current_ship = 0
+            self._pending_actions = [None] * self.num_ships
+            game_stepped = True
 
-        # Reward
+        terminated = self.game.is_game_over() if game_stepped else False
+        obs = self._get_obs(self._current_ship)
+
+        # Reward — only computed when game actually steps
+        reward = 0.0
+        if game_stepped:
+            reward = self._compute_reward(terminated)
+
+        info = {}
+        if terminated:
+            my = self.game.players[self.player_id].score
+            opp = self.game.players[self.opp_id].score
+            info["score"] = my
+            info["opp_score"] = opp
+            info["score_margin"] = my - opp
+
+        return obs, reward, terminated, False, info
+
+    def _compute_reward(self, terminated):
+        """Compute reward after a game step. Includes scoring + shaping for all ships."""
         my_score = self.game.players[self.player_id].score
         opp_score = self.game.players[self.opp_id].score
         score_diff = my_score - opp_score
@@ -129,7 +168,7 @@ class SpaceMinersEnv(gym.Env):
         rc = self.reward_config
         reward = 0.0
 
-        # Scoring reward — big, this is the real objective
+        # Scoring reward
         score_delta = score_diff - self._prev_score_diff
         if score_delta != 0:
             reward += score_delta * rc.score_weight
@@ -140,54 +179,57 @@ class SpaceMinersEnv(gym.Env):
             elif my_score < opp_score:
                 reward -= rc.lose_penalty
 
-        # Shaping rewards (small breadcrumbs, per-component enable guards)
+        # Shaping rewards — summed across all ships
         if not terminated:
-            aa = rc.shaping.approach_asteroid
-            if aa.enabled:
-                if aa.target == "nearest_to_base":
-                    curr_dist = self._dist_to_closest_base_asteroid()
-                else:
-                    curr_dist = self._nearest_asteroid_dist()
-                if self._prev_nearest_dist is not None and curr_dist is not None:
-                    push_range = PUSH_RADIUS_UNITS + SHIP_RADIUS_UNITS + aa.push_range_padding
-                    if curr_dist > push_range:
-                        dist_delta = self._prev_nearest_dist - curr_dist
-                        reward += np.clip(dist_delta / GAME_WIDTH * aa.scale, *aa.clip)
-                self._prev_nearest_dist = curr_dist
-
-            bs = rc.shaping.baseward_speed
-            if bs.enabled:
-                curr_baseward = self._best_baseward_speed()
-                if self._prev_best_baseward is not None and curr_baseward is not None:
-                    baseward_delta = curr_baseward - self._prev_best_baseward
-                    reward += np.clip(baseward_delta * bs.scale, *bs.clip)
-                self._prev_best_baseward = curr_baseward
-
-            sp = rc.shaping.score_proximity
-            if sp.enabled:
-                curr_base_dist = self._closest_asteroid_to_base_dist()
-                if self._prev_closest_to_base_dist is not None and curr_base_dist is not None:
-                    # positive = asteroid got closer to base
-                    dist_delta = self._prev_closest_to_base_dist - curr_base_dist
-                    reward += np.clip(dist_delta / GAME_WIDTH * sp.scale, *sp.clip)
-                self._prev_closest_to_base_dist = curr_base_dist
+            for i in range(self.num_ships):
+                reward += self._compute_ship_shaping(i)
 
         self._prev_score_diff = score_diff
+        return reward
 
-        info = {}
-        if terminated:
-            info["score"] = my_score
+    def _compute_ship_shaping(self, ship_idx):
+        """Compute shaping reward for a single ship."""
+        rc = self.reward_config
+        reward = 0.0
 
-        return obs, reward, terminated, truncated, info
+        aa = rc.shaping.approach_asteroid
+        if aa.enabled:
+            curr_dist = self._nearest_asteroid_dist(ship_idx)
+            prev_dist = self._prev_nearest_dist[ship_idx]
+            if prev_dist is not None and curr_dist is not None:
+                push_range = PUSH_RADIUS_UNITS + SHIP_RADIUS_UNITS + aa.push_range_padding
+                if curr_dist > push_range:
+                    dist_delta = prev_dist - curr_dist
+                    reward += np.clip(dist_delta / GAME_WIDTH * aa.scale, *aa.clip)
+            self._prev_nearest_dist[ship_idx] = curr_dist
+
+        bs = rc.shaping.baseward_speed
+        if bs.enabled:
+            curr_baseward = self._best_baseward_speed()
+            prev_baseward = self._prev_best_baseward[ship_idx]
+            if prev_baseward is not None and curr_baseward is not None:
+                baseward_delta = curr_baseward - prev_baseward
+                reward += np.clip(baseward_delta * bs.scale, *bs.clip)
+            self._prev_best_baseward[ship_idx] = curr_baseward
+
+        sp = rc.shaping.score_proximity
+        if sp.enabled:
+            curr_base_dist = self._closest_asteroid_to_base_dist()
+            prev_base_dist = self._prev_closest_to_base_dist[ship_idx]
+            if prev_base_dist is not None and curr_base_dist is not None:
+                dist_delta = prev_base_dist - curr_base_dist
+                reward += np.clip(dist_delta / GAME_WIDTH * sp.scale, *sp.clip)
+            self._prev_closest_to_base_dist[ship_idx] = curr_base_dist
+
+        return reward
 
     # ------------------------------------------------------------------
-    # Observation (reads live Box2D bodies for performance;
-    # must stay consistent with gaic_rl.env.observation.build_obs_from_dict)
+    # Observation
     # ------------------------------------------------------------------
 
-    def _get_obs(self):
+    def _get_obs(self, ship_idx):
         g = self.game
-        obs = np.zeros(self.observation_space.shape, dtype=np.float32)
+        obs = np.zeros(self._obs_dim, dtype=np.float32)
         idx = 0
 
         # Turn fraction
@@ -201,17 +243,38 @@ class SpaceMinersEnv(gym.Env):
         idx += 1
 
         # My ship
-        ship = g.players[self.player_id].ships[0]
+        ship = g.players[self.player_id].ships[ship_idx]
+        my_pos = self._body_pos(ship)
         obs[idx : idx + 4] = self._ship_features(ship)
         idx += 4
 
-        # Opponent ship
-        opp_ship = g.players[self.opp_id].ships[0]
-        obs[idx : idx + 4] = self._ship_features(opp_ship)
-        idx += 4
+        # Friendly ships (sorted by distance)
+        friendly = [s for i, s in enumerate(g.players[self.player_id].ships) if i != ship_idx]
+        friendly.sort(
+            key=lambda s: math.hypot(
+                s.body.position.x * 10 - my_pos[0],
+                s.body.position.y * 10 - my_pos[1],
+            )
+        )
+        for i in range(self.num_ships - 1):
+            if i < len(friendly):
+                obs[idx : idx + 4] = self._ship_features(friendly[i])
+            idx += 4
 
-        # Asteroids (sorted by distance to my ship for consistency)
-        my_pos = self._body_pos(ship)
+        # Opponent ships (sorted by distance)
+        opp_ships = sorted(
+            g.players[self.opp_id].ships,
+            key=lambda s: math.hypot(
+                s.body.position.x * 10 - my_pos[0],
+                s.body.position.y * 10 - my_pos[1],
+            ),
+        )
+        for i in range(self.num_ships):
+            if i < len(opp_ships):
+                obs[idx : idx + 4] = self._ship_features(opp_ships[i])
+            idx += 4
+
+        # Asteroids (sorted by distance to my ship)
         asteroids_sorted = sorted(
             g.asteroids,
             key=lambda a: math.hypot(
@@ -263,41 +326,24 @@ class SpaceMinersEnv(gym.Env):
     # Shaping helpers
     # ------------------------------------------------------------------
 
-    def _nearest_asteroid_dist(self):
-        """Distance from our ship to nearest asteroid in game units."""
+    def _nearest_asteroid_dist(self, ship_idx=0):
+        """Distance from a ship to nearest asteroid in game units."""
         g = self.game
         if not g.asteroids:
             return None
-        ship = g.players[self.player_id].ships[0]
+        ship = g.players[self.player_id].ships[ship_idx]
         sp = ship.body.position
         return min(
             math.hypot((a.body.position.x - sp.x) * PPM, (a.body.position.y - sp.y) * PPM)
             for a in g.asteroids
         )
 
-    def _dist_to_closest_base_asteroid(self):
-        """Distance from our ship to the asteroid closest to our base."""
-        g = self.game
-        if not g.asteroids:
-            return None
-        base_x = g.players[self.player_id].base_x * PPM
-        base_y = GAME_HEIGHT / 2
-        # Find asteroid closest to base
-        target = min(
-            g.asteroids,
-            key=lambda a: math.hypot(a.body.position.x * PPM - base_x, a.body.position.y * PPM - base_y),
-        )
-        # Return distance from ship to that asteroid
-        ship = g.players[self.player_id].ships[0]
-        sp = ship.body.position
-        return math.hypot((target.body.position.x - sp.x) * PPM, (target.body.position.y - sp.y) * PPM)
-
     def _closest_asteroid_to_base_dist(self):
         """Distance from our base to the nearest asteroid (game units)."""
         g = self.game
         if not g.asteroids:
             return None
-        base_x = g.players[self.player_id].base_x * PPM  # game units
+        base_x = g.players[self.player_id].base_x * PPM
         base_y = GAME_HEIGHT / 2
         return min(
             math.hypot(a.body.position.x * PPM - base_x, a.body.position.y * PPM - base_y)
@@ -309,16 +355,14 @@ class SpaceMinersEnv(gym.Env):
         g = self.game
         if not g.asteroids:
             return None
-        base_x = g.players[self.player_id].base_x  # 0 or GAME_WIDTH
+        base_x = g.players[self.player_id].base_x
         best = -999.0
         for a in g.asteroids:
-            ax = a.body.position.x * PPM
-            avx = a.body.linearVelocity.x * PPM * 0.1  # game units/tick
-            # baseward speed: positive means moving toward our base
+            avx = a.body.linearVelocity.x * PPM * 0.1
             if base_x == 0:
-                baseward = -avx  # moving left = toward base at x=0
+                baseward = -avx
             else:
-                baseward = avx   # moving right = toward base at x=1280
+                baseward = avx
             best = max(best, baseward)
         return best
 
@@ -326,20 +370,18 @@ class SpaceMinersEnv(gym.Env):
     # Spawn helpers
     # ------------------------------------------------------------------
 
-    def _teleport_behind_asteroid(self):
-        """Place our ship behind the nearest asteroid (opposite side from our base)."""
+    def _teleport_behind_asteroid(self, ship_idx=0):
+        """Place a ship behind the nearest asteroid (opposite side from our base)."""
         g = self.game
-        ship = g.players[self.player_id].ships[0]
-        base_x = g.players[self.player_id].base_x  # 0 for p0, GAME_WIDTH/PPM for p1
+        ship = g.players[self.player_id].ships[ship_idx]
+        base_x = g.players[self.player_id].base_x
 
         if not g.asteroids:
             return
 
-        # Find nearest asteroid to base (easiest to score)
         base_pos = b2Vec2(base_x / PPM, g.height / 2)
         nearest = min(g.asteroids, key=lambda a: (a.body.position - base_pos).length)
 
-        # Place ship on the far side of asteroid from base (push range)
         ast_pos = nearest.body.position
         direction = ast_pos - base_pos
         if direction.length > 0:
@@ -347,7 +389,6 @@ class SpaceMinersEnv(gym.Env):
         else:
             direction = b2Vec2(1, 0)
 
-        # Position at push distance behind the asteroid
         offset = (SHIP_RADIUS_UNITS + PUSH_RADIUS_UNITS * 0.3) / PPM
         new_pos = ast_pos + direction * offset
         ship.body.position = new_pos
@@ -357,24 +398,35 @@ class SpaceMinersEnv(gym.Env):
     # Actions
     # ------------------------------------------------------------------
 
-    def _make_action(self, player_id, ax, ay, push):
-        return {
-            "commands": [
-                {
-                    "ship_id": 0,
-                    "acceleration": {"x": ax, "y": ay},
-                    "push": push,
-                }
-            ]
-        }
+    def _make_multi_action(self, player_id, ship_actions):
+        """Build action dict with commands for all ships."""
+        commands = []
+        for i, (ax, ay, push) in enumerate(ship_actions):
+            commands.append({
+                "ship_id": i,
+                "acceleration": {"x": ax, "y": ay},
+                "push": push,
+            })
+        return {"commands": commands}
 
     def _get_opponent_action(self):
         if self.opponent == "random":
-            ax = self.np_random.uniform(-MAX_ACCELERATION, MAX_ACCELERATION)
-            ay = self.np_random.uniform(-MAX_ACCELERATION, MAX_ACCELERATION)
-            push = bool(self.np_random.random() > 0.5)
-            return self._make_action(self.opp_id, float(ax), float(ay), push)
+            commands = []
+            for i in range(self.num_ships):
+                ax = self.np_random.uniform(-MAX_ACCELERATION, MAX_ACCELERATION)
+                ay = self.np_random.uniform(-MAX_ACCELERATION, MAX_ACCELERATION)
+                push = bool(self.np_random.random() > 0.5)
+                commands.append({
+                    "ship_id": i,
+                    "acceleration": {"x": float(ax), "y": float(ay)},
+                    "push": push,
+                })
+            return {"commands": commands}
         elif self.opponent == "idle":
-            return self._make_action(self.opp_id, 0, 0, False)
+            commands = [
+                {"ship_id": i, "acceleration": {"x": 0, "y": 0}, "push": False}
+                for i in range(self.num_ships)
+            ]
+            return {"commands": commands}
         else:
             raise ValueError(f"Unknown opponent: {self.opponent}")

@@ -18,6 +18,7 @@ def main():
     parser.add_argument("--seed", type=int, default=42)
     parser.add_argument("--stochastic", action="store_true", help="Sample actions instead of deterministic")
     parser.add_argument("--spawn-behind", action="store_true", help="Spawn ship behind nearest asteroid")
+    parser.add_argument("--num-ships", type=int, default=1, help="Ships per player")
     args = parser.parse_args()
 
     model_path = args.model
@@ -26,7 +27,7 @@ def main():
     if run_model.exists():
         model_path = str(run_model)
     model = PPO.load(model_path)
-    env = SpaceMinersEnv(opponent=args.opponent, max_ticks=args.max_ticks, spawn_behind_asteroid=args.spawn_behind)
+    env = SpaceMinersEnv(opponent=args.opponent, max_ticks=args.max_ticks, num_ships=args.num_ships, spawn_behind_asteroid=args.spawn_behind)
     obs, _ = env.reset(seed=args.seed)
 
     initial_state = env.game.to_dict()

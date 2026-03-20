@@ -20,15 +20,22 @@ class ScoreLoggingCallback(BaseCallback):
     def __init__(self, verbose=0):
         super().__init__(verbose)
         self._episode_scores = []
+        self._episode_margins = []
 
     def _on_step(self) -> bool:
         for info in self.locals.get("infos", []):
             if "score" in info:
                 self._episode_scores.append(info["score"])
+            if "score_margin" in info:
+                self._episode_margins.append(info["score_margin"])
         if len(self._episode_scores) >= 10:
             self.logger.record("rollout/ep_score_mean", np.mean(self._episode_scores))
             self.logger.record("rollout/ep_scored_frac", np.mean([s > 0 for s in self._episode_scores]))
             self._episode_scores = []
+        if len(self._episode_margins) >= 10:
+            self.logger.record("rollout/ep_score_margin", np.mean(self._episode_margins))
+            self.logger.record("rollout/ep_win_frac", np.mean([m > 0 for m in self._episode_margins]))
+            self._episode_margins = []
         return True
 
 from gaic_rl.env import SpaceMinersEnv
@@ -51,6 +58,7 @@ def _make_env(env_cfg, reward_cfg):
         return SpaceMinersEnv(
             opponent=env_cfg.opponent,
             max_ticks=env_cfg.max_ticks,
+            num_ships=env_cfg.num_ships,
             spawn_behind_asteroid=env_cfg.spawn_behind_asteroid,
             reward_config=reward_cfg,
         )
@@ -85,32 +93,26 @@ def run_ppo_phase(phase: PPOPhaseConfig, model, config: TrainConfig, run_dir: Pa
 
     vec_env = make_vec_env(_make_env(env_cfg, reward_cfg), n_envs=phase.n_envs, vec_env_cls=SubprocVecEnv)
 
-    if model is None:
-        policy_kwargs = dict(net_arch=dict(pi=config.model.net_arch, vf=config.model.net_arch))
-        model = PPO(
-            "MlpPolicy", vec_env,
-            policy_kwargs=policy_kwargs,
-            n_steps=ppo_cfg.n_steps,
-            batch_size=ppo_cfg.batch_size,
-            n_epochs=ppo_cfg.n_epochs,
-            gamma=ppo_cfg.gamma,
-            gae_lambda=ppo_cfg.gae_lambda,
-            ent_coef=ppo_cfg.ent_coef,
-            learning_rate=ppo_cfg.lr,
-            verbose=1,
-            tensorboard_log=str(run_dir / "tb"),
-        )
-    else:
-        model.set_env(vec_env)
-        model.n_steps = ppo_cfg.n_steps
-        model.batch_size = ppo_cfg.batch_size
-        model.n_epochs = ppo_cfg.n_epochs
-        model.gamma = ppo_cfg.gamma
-        model.gae_lambda = ppo_cfg.gae_lambda
-        model.ent_coef = ppo_cfg.ent_coef
-        model.learning_rate = ppo_cfg.lr
-        if model.tensorboard_log is None:
-            model.tensorboard_log = str(run_dir / "tb")
+    policy_kwargs = dict(net_arch=dict(pi=config.model.net_arch, vf=config.model.net_arch))
+    old_policy_state = model.policy.state_dict() if model is not None else None
+
+    model = PPO(
+        "MlpPolicy", vec_env,
+        policy_kwargs=policy_kwargs,
+        n_steps=ppo_cfg.n_steps,
+        batch_size=ppo_cfg.batch_size,
+        n_epochs=ppo_cfg.n_epochs,
+        gamma=ppo_cfg.gamma,
+        gae_lambda=ppo_cfg.gae_lambda,
+        ent_coef=ppo_cfg.ent_coef,
+        learning_rate=ppo_cfg.lr,
+        verbose=1,
+        tensorboard_log=str(run_dir / "tb"),
+    )
+
+    if old_policy_state is not None:
+        model.policy.load_state_dict(old_policy_state)
+        print(f"  Loaded policy weights from previous phase/model")
 
     checkpoint_freq = phase.checkpoint_freq or config.checkpoint_freq
     checkpoint_cb = CheckpointCallback(
@@ -169,6 +171,7 @@ def run_training(config: TrainConfig):
         eval_env = Monitor(SpaceMinersEnv(
             opponent=config.env.opponent,
             max_ticks=config.env.max_ticks,
+            num_ships=config.env.num_ships,
         ))
         mean_reward, std_reward = evaluate_policy(model, eval_env, n_eval_episodes=config.eval_episodes)
         print(f"Eval: mean_reward={mean_reward:.2f} +/- {std_reward:.2f}")
