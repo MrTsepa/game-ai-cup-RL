@@ -108,6 +108,10 @@ class EnvConfig:
     obs_mode: str = "default"  # "default", "enriched", "ego"
     multi_ship_vec: bool = False  # True: parallel MultiShipVecEnv, False: cycling (legacy)
     spawn_behind_asteroid: bool = False
+    push_threshold: float = 0.0  # action[2] > threshold to push
+    random_asteroid_velocity: float = 0.0  # std of initial asteroid velocity in game units/tick (0 = stationary)
+    random_ship_positions: bool = False  # randomize ship starting positions
+    random_side: bool = False  # randomly assign agent to player 0 or 1
 
 
 @dataclass
@@ -150,6 +154,7 @@ class PPOPhaseConfig:
     timesteps: int = 100_000
     n_envs: int = 8
     checkpoint_freq: int | None = None
+    freeze_policy: bool = False  # Only train value head, freeze actor
     env: dict | None = None
     reward: dict | None = None
     ppo: dict | None = None

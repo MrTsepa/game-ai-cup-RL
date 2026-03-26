@@ -119,8 +119,181 @@ Result: **94% at 2M, 88% at 4M** — the proper warm-start already achieves the 
 **Best 3v3 model**: `runs/warmstart_3v3_v2/model.zip` (untrained warm-start!)
 200-game eval pending.
 
-### Key Findings (3v3)
+### best_3v3_v1 — Warm-start Baseline
+200-game eval vs random, 3v3, 1000 ticks: **92% win rate**, avg score 187.4 vs 80.8.
+This is the untrained warm-start from exp6 with remapped weights.
+
+### Exp11: vs Collector opponent, no shaping (FLAT)
+Config: best_3v3_v1 warm-start, all shaping disabled, score_weight=3, win/lose=50, vs collector, 12M steps, 16 envs.
+Result: Win rate oscillated 40–58%, never improved. Score ~107–130 early, declining to ~100–110 by 12M.
+
+| Steps | Win % | Avg Score |
+|-------|-------|-----------|
+| 0.4M  | 48%   | 109       |
+| 3M    | 52%   | 130       |
+| 6M    | 48%   | 118       |
+| 10M   | 41%   | 101       |
+| 12M   | 54%   | 107       |
+
+Confirms the warm-start collapse problem: sparse reward + PPO noise degrades the policy over time.
+
+### Exp12: Enriched obs, vs collector (FLAT)
+Config: warmstart_enriched (remapped to enriched obs space), enriched obs_mode, vs collector, no shaping, 4M steps.
+Result: Win rate ~33–44%, avg score ~80–99. No improvement over warm-start baseline.
+
+### Exp13: Ego obs, from scratch (POOR)
+Config: No warm-start, ego obs_mode, vs collector, no shaping, ent_coef=0.02, 3.4M steps.
+Result: Win rate 7–17%, avg score ~40–45. Learning from scratch with sparse reward is very slow.
+
+### Exp14: MultiShipVecEnv + enriched obs, 100M steps (NO IMPROVEMENT)
+Config: warmstart_enriched, enriched obs, MultiShipVecEnv, vs collector, no shaping, ent_coef=0.005, 100M steps.
+Result: Started at 46% win rate (warm-start), briefly hit 60% at 12M, then **degraded to 27% by 100M**. Score declined from 114 to 71.
+
+| Steps | Win % | Avg Score |
+|-------|-------|-----------|
+| 0.2M  | 46%   | 114       |
+| 12M   | 60%   | 112       |
+| 25M   | 23%   | 77        |
+| 50M   | 44%   | 99        |
+| 75M   | 50%   | 88        |
+| 100M  | 27%   | 71        |
+
+Even 100M steps with MultiShipVecEnv cannot overcome the sparse reward problem.
+
+### Exp15: MultiShipVecEnv + ego obs, from scratch, 100M steps (POOR)
+Config: No warm-start, ego obs, MultiShipVecEnv, vs collector, no shaping, ent_coef=0.01, 100M steps.
+Result: Win rate 2–21%, avg score 12–58. Never learned to compete with collector opponent.
+
+| Steps | Win % | Avg Score |
+|-------|-------|-----------|
+| 0.2M  | 21%   | 58        |
+| 12M   | 4%    | 21        |
+| 25M   | 13%   | 14        |
+| 50M   | 15%   | 13        |
+| 75M   | 2%    | 24        |
+| 100M  | 15%   | 46        |
+
+### Key Findings (3v3 — Warm-start Era)
 1. **Weight remapping is critical**: Zero-padding new input features while preserving old feature positions maintains learned behavior perfectly.
 2. **Shaping hurts in 3v3**: Approach/baseward shaping encourages pushing ANY asteroid in ANY direction. In 3v3, this feeds the opponent.
-3. **Random opponent is too weak**: 94% win rate achieved from warm-start alone with no 3v3-specific training.
-4. **Next**: Need stronger opponents (self-play, heuristic bots) or harder game modes (Round 2/Final Round) to drive further improvement.
+3. **Random opponent is too weak**: 92% win rate achieved from warm-start alone with no 3v3-specific training.
+4. **Sparse reward cannot improve beyond warm-start**: Exp11/12/14 all show the same pattern — warm-start gives a decent starting point (~46–60% win rate vs collector), but PPO with sparse reward only degrades from there. Even 100M steps is not enough.
+5. **MultiShipVecEnv doesn't help with sparse reward**: Exp14 (100M steps) performed no better than exp11 (12M steps). More data doesn't fix the signal-to-noise problem.
+6. **Ego obs from scratch fails**: Without warm-start, ego obs + sparse reward learns almost nothing in 100M steps (exp15).
+
+---
+
+## Training Infrastructure Improvements (2026-03-24)
+
+### MultiShipVecEnv Subprocess Workers
+Replaced single-threaded game stepping with multiprocessing (forkserver). Each worker owns a chunk of games.
+- 8 workers, 64 games: **3.4x speedup** (2,336 → 11,608 fps)
+- Thread-based approach only gave 1.5x due to GIL
+
+### Observation Improvements
+- **Ego obs bug fixes**: Added missing `exists` flag (empty slots looked like asteroids at distance 0), replaced redundant `dist` with it, switched to absolute asteroid velocity (consistent with baseward_speed)
+- **Enriched obs aggregate features** (6 new): `min_dist_to_our_base`, `min_dist_to_opp_base`, `best_baseward_speed_ours/theirs`, `n_asteroids_near_our/opp_base`. Gives value function direct access to "is scoring imminent" without learning min() over 20 asteroid slots.
+- Enriched obs dim: 206 → 212
+
+### Configurable Env Features
+- `push_threshold`: action[2] > threshold to push (default 0.0 = 50% rate with untrained policy). 0.5 gives ~31%, reduces accidental feeding to opponent.
+- `random_asteroid_velocity`: std of initial asteroid velocity in game units/tick. Creates natural scoring events from drift.
+- `random_ship_positions`: randomize ship starting positions on own half.
+- `random_side`: randomly assign agent to player 0 or 1 each episode.
+
+---
+
+## Entropy & Sparse Reward Experiments (2026-03-25)
+
+### Exp18: Big model vs idle, no shaping (DIVERGED)
+Config: 512×4 (1.8M params), enriched obs with aggregates, vs idle, no shaping, ent_coef=0.01, 30M steps.
+Result: std exploded 1.0 → 8.0, entropy dominated reward signal. Policy became pure noise. Won 20-37% vs idle.
+**Root cause**: ent_coef=0.01 gives entropy bonus of 0.043/step, larger than per-step reward of ~0.03. Entropy bonus overwhelmed sparse scoring signal.
+
+### Entropy Sweep
+Tested ent_coef = {0.01, 0.001, 0.0003, 0.0} for 5M steps each.
+- 0.01: std explodes (confirmed)
+- 0.001: std stable at ~0.93 (good)
+- 0.0003: stable
+- 0.0: stable
+**Conclusion**: ent_coef must be < reward_per_step / entropy. For sparse reward, 0.001 is safe.
+
+### Exp19: Long run with random asteroid velocity (DIVERGED)
+Config: 512×4, ent_coef=0.01 (pre-fix), random_asteroid_velocity=3.0, push_threshold=0.5, no win/lose bonus, vs idle, 128 envs, 225M steps.
+Result: std 1.0 → 8.0 again. Same entropy explosion. Asteroid velocity unit conversion was also broken (10x too slow).
+**Bug fix**: velocity conversion was dividing by PPM when it should divide by PPM×0.1.
+
+### Exp20: Fixed ent_coef + random setup (PARTIAL SUCCESS)
+Config: 512×4, ent_coef=0.001, random_asteroid_velocity=3.0, random_ship_positions, push_threshold=0.5, vs idle, 128 envs (384 virtual), 360M steps.
+Result: std stable (1.0 → 0.54). Win rate peaked at **65% at 70M steps**, then degraded to 40-50% due to high clip_fraction (0.34) / approx_kl (0.05).
+
+| Steps | Win % | Avg Score | Std |
+|-------|-------|-----------|-----|
+| 0.8M  | 38%   | 57        | 1.0 |
+| 46M   | 52%   | 39        | 0.80 |
+| 70M   | 65%   | 50        | 0.65 |
+| 136M  | 52%   | 42        | 0.59 |
+| 225M  | 38%   | 38        | 0.55 |
+| 360M  | 41%   | 30        | 0.54 |
+
+**Key insight**: PPO from scratch learns to score (65% vs idle) but clip_fraction too high — lr too aggressive after initial learning.
+
+### Exp21: Fine-tune exp20 best checkpoint (FLAT)
+Config: Resume from exp20@70M, lr halved to 1.5e-4, 34M more steps.
+Result: Win rate oscillated 44–65%, avg ~52%. Lower lr prevented degradation but couldn't improve further. Sparse reward signal insufficient.
+
+### PPO Rollout Analysis
+Detailed analysis of reward/value/advantage data from exp20@70M:
+- **99.3% of steps have zero reward**. Only ~7 scoring events per 1000-step episode.
+- Value function correctly anticipates scoring (V climbs before asteroid reaches base).
+- But V(s) errors of ±10-20 create noisy advantages that drown out the sparse signal.
+- `ent_coef=0.01` was fatal: entropy bonus > per-step reward signal.
+
+---
+
+## Behavioral Cloning + PPO (2026-03-26)
+
+### BC Infrastructure
+- Fast replay parser: vectorized obs building with caching (74x speedup on reload)
+- Train/val split (90/10) with per-epoch logging
+- TB logging: train/val loss, per-action-dim loss (ax, ay, push)
+- Checkpoint saving every N epochs
+
+### BC Data Collection
+Organized 424 replays from competition and local games:
+- `round1/top`: 70 competition replays (leader-vs-leader + us-vs-leaders)
+- `round1/high`: 207 games (winner > 200 points)
+- `round1/all`: 309 games
+Both-sides extraction doubles data by cloning both players.
+
+### BC Training: bc_r1_all_both_v2
+Config: 309 replays × both sides = 1.8M samples, 512×4 network, lr=1e-3, 100 epochs, 90/10 val split.
+Result: Train loss 0.40 → 0.25, val loss 0.37 → 0.28. **No overfitting** — val tracked train throughout. Best val at epoch 83 (0.2772).
+Eval: mean_reward=72.58 vs idle.
+Deterministic gameplay at epoch 15: 90 vs 45.
+
+### Exp22: BC warm-start + PPO fine-tune (BEST — 100% WIN RATE)
+Config: Resume from BC epoch 15, 512×4, enriched obs, ent_coef=0.001, lr=1.5e-4, random asteroids/ships/sides, vs idle, 128 envs, 100M steps.
+
+| Steps | Win % | Avg Score | Std |
+|-------|-------|-----------|-----|
+| 0.8M  | 68%   | 90        | 1.0 |
+| 10M   | 70%   | 96        | 0.94 |
+| 20M   | 86%   | 124       | 0.87 |
+| 29M   | 95%   | 166       | 0.81 |
+| 38M   | **100%** | 203    | 0.75 |
+| 57M   | 100%  | 255       | 0.64 |
+| 76M   | 100%  | 288       | 0.54 |
+| 96M   | 100%  | 320       | 0.47 |
+| 100M  | 100%  | 306       | 0.45 |
+
+**Best model**: `runs/exp22_bc_ppo/model.zip` — deterministic score 295 vs 20 (idle).
+
+### Key Findings (BC + PPO Era)
+1. **BC provides the critical bootstrap**: PPO from scratch plateaus at ~65% vs idle. BC warm-start gives 68% from the start, and PPO improves it to 100%.
+2. **Both-sides data works**: Training on both player perspectives (1.8M samples) generalizes well.
+3. **No overfitting in BC**: With 1.8M samples and 1.8M model params, val loss tracks train loss for 100 epochs.
+4. **ent_coef=0.001 is essential**: 0.01 causes entropy explosion with sparse reward. 0.001 keeps std stable.
+5. **Low lr after BC**: 1.5e-4 prevents destroying BC-learned behavior while allowing gradual improvement.
+6. **Random env setup helps**: Random asteroid velocity, ship positions, and sides increase diversity and prevent overfitting to specific initial conditions.
+7. **Next**: Test vs collector/random opponents, self-play, competition evaluation.

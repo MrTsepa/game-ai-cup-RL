@@ -64,6 +64,10 @@ def _make_env(env_cfg, reward_cfg):
             obs_mode=env_cfg.obs_mode,
             spawn_behind_asteroid=env_cfg.spawn_behind_asteroid,
             reward_config=reward_cfg,
+            push_threshold=env_cfg.push_threshold,
+            random_asteroid_velocity=env_cfg.random_asteroid_velocity,
+            random_ship_positions=env_cfg.random_ship_positions,
+            random_side=env_cfg.random_side,
         )
     return _init
 
@@ -96,9 +100,22 @@ def run_ppo_phase(phase: PPOPhaseConfig, model, config: TrainConfig, run_dir: Pa
 
     if env_cfg.multi_ship_vec and env_cfg.num_ships > 1:
         env_fns = [_make_env(env_cfg, reward_cfg) for _ in range(phase.n_envs)]
-        vec_env = MultiShipVecEnv(env_fns, num_ships=env_cfg.num_ships)
+        env_kwargs = dict(
+            opponent=env_cfg.opponent,
+            max_ticks=env_cfg.max_ticks,
+            num_ships=env_cfg.num_ships,
+            obs_mode=env_cfg.obs_mode,
+            spawn_behind_asteroid=env_cfg.spawn_behind_asteroid,
+            reward_config=reward_cfg,
+            push_threshold=env_cfg.push_threshold,
+            random_asteroid_velocity=env_cfg.random_asteroid_velocity,
+            random_ship_positions=env_cfg.random_ship_positions,
+            random_side=env_cfg.random_side,
+        )
+        vec_env = MultiShipVecEnv(env_fns, num_ships=env_cfg.num_ships, env_kwargs=env_kwargs)
         effective_n_envs = phase.n_envs * env_cfg.num_ships
-        print(f"  MultiShipVecEnv: {phase.n_envs} games × {env_cfg.num_ships} ships = {effective_n_envs} virtual envs")
+        n_workers = vec_env._n_workers if vec_env._use_subproc else 1
+        print(f"  MultiShipVecEnv: {phase.n_envs} games × {env_cfg.num_ships} ships = {effective_n_envs} virtual envs, {n_workers} workers")
     else:
         vec_env = make_vec_env(_make_env(env_cfg, reward_cfg), n_envs=phase.n_envs, vec_env_cls=SubprocVecEnv)
 
@@ -123,9 +140,22 @@ def run_ppo_phase(phase: PPOPhaseConfig, model, config: TrainConfig, run_dir: Pa
         model.policy.load_state_dict(old_policy_state)
         print(f"  Loaded policy weights from previous phase/model")
 
+    # Freeze policy network (actor), only train value head
+    if phase.freeze_policy:
+        frozen = []
+        for name, param in model.policy.named_parameters():
+            # Keep value net trainable, freeze everything else
+            if "value" in name:
+                param.requires_grad = True
+            else:
+                param.requires_grad = False
+                frozen.append(name)
+        print(f"  Frozen {len(frozen)} policy params, training value head only")
+
     checkpoint_freq = phase.checkpoint_freq or config.checkpoint_freq
+    actual_n_envs = vec_env.num_envs  # accounts for multi-ship virtual envs
     checkpoint_cb = CheckpointCallback(
-        save_freq=max(1, checkpoint_freq // phase.n_envs),
+        save_freq=max(1, checkpoint_freq // actual_n_envs),
         save_path=str(run_dir / "checkpoints"),
         name_prefix=phase.name,
     )

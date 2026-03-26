@@ -1,0 +1,54 @@
+run: exp16_freeze_enriched
+resume_from: runs/warmstart_enriched/model
+
+model:
+  net_arch: [256, 256]
+
+env:
+  opponent: collector
+  max_ticks: 1000
+  num_ships: 3
+  obs_mode: enriched
+  multi_ship_vec: true
+
+reward:
+  score_weight: 3.0
+  win_bonus: 50.0
+  lose_penalty: 50.0
+  shaping:
+    approach_asteroid:
+      enabled: false
+    baseward_speed:
+      enabled: false
+    score_proximity:
+      enabled: false
+
+ppo:
+  n_steps: 2048
+  batch_size: 1024
+  n_epochs: 4
+  gamma: 0.995
+  gae_lambda: 0.95
+  ent_coef: 0.005
+  lr: 3.0e-4
+
+phases:
+  # Phase 1: freeze policy, train value head only
+  - name: freeze
+    type: ppo
+    timesteps: 1_000_000
+    n_envs: 64
+    freeze_policy: true
+
+  # Phase 2: unfreeze, half lr and ent
+  - name: train
+    type: ppo
+    timesteps: 15_000_000
+    n_envs: 64
+    ppo:
+      lr: 1.5e-4
+      ent_coef: 0.0025
+
+checkpoint_freq: 2_000_000
+eval_episodes: 50
+log_window: 100

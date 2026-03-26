@@ -20,6 +20,9 @@ def main():
     parser.add_argument("--spawn-behind", action="store_true", help="Spawn ship behind nearest asteroid")
     parser.add_argument("--num-ships", type=int, default=1, help="Ships per player")
     parser.add_argument("--obs-mode", default="default", choices=["default", "enriched", "ego"])
+    parser.add_argument("--push-threshold", type=float, default=0.0)
+    parser.add_argument("--random-asteroid-velocity", type=float, default=0.0)
+    parser.add_argument("--random-ship-positions", action="store_true")
     args = parser.parse_args()
 
     model_path = args.model
@@ -28,7 +31,12 @@ def main():
     if run_model.exists():
         model_path = str(run_model)
     model = PPO.load(model_path)
-    env = SpaceMinersEnv(opponent=args.opponent, max_ticks=args.max_ticks, num_ships=args.num_ships, obs_mode=args.obs_mode, spawn_behind_asteroid=args.spawn_behind)
+    env = SpaceMinersEnv(
+        opponent=args.opponent, max_ticks=args.max_ticks, num_ships=args.num_ships,
+        obs_mode=args.obs_mode, spawn_behind_asteroid=args.spawn_behind,
+        push_threshold=args.push_threshold, random_asteroid_velocity=args.random_asteroid_velocity,
+        random_ship_positions=args.random_ship_positions,
+    )
     obs, _ = env.reset(seed=args.seed)
 
     initial_state = env.game.to_dict()

@@ -48,6 +48,10 @@ class SpaceMinersEnv(gym.Env):
         render_mode: Optional[str] = None,
         reward_config: RewardConfig | None = None,
         spawn_behind_asteroid: bool = False,
+        push_threshold: float = 0.0,
+        random_asteroid_velocity: float = 0.0,
+        random_ship_positions: bool = False,
+        random_side: bool = False,
     ):
         super().__init__()
         self.player_id = player_id
@@ -59,6 +63,10 @@ class SpaceMinersEnv(gym.Env):
         self.render_mode = render_mode
         self.reward_config = reward_config or RewardConfig()
         self.spawn_behind_asteroid = spawn_behind_asteroid
+        self.push_threshold = push_threshold
+        self.random_asteroid_velocity = random_asteroid_velocity
+        self.random_ship_positions = random_ship_positions
+        self.random_side = random_side
 
         self._obs_dim = obs_dim(num_ships, obs_mode)
         self.observation_space = spaces.Box(
@@ -90,6 +98,9 @@ class SpaceMinersEnv(gym.Env):
 
     def reset(self, *, seed=None, options=None):
         super().reset(seed=seed)
+        if self.random_side:
+            self.player_id = int(self.np_random.integers(0, 2))
+            self.opp_id = 1 - self.player_id
         game_seed = self.np_random.integers(0, 2**31)
         self.game = SpaceMinersHardGameState(
             game_options={
@@ -104,6 +115,12 @@ class SpaceMinersEnv(gym.Env):
         self._prev_score_diff = 0.0
         self._current_ship = 0
         self._pending_actions = [None] * self.num_ships
+
+        if self.random_asteroid_velocity > 0:
+            self._randomize_asteroid_velocities()
+
+        if self.random_ship_positions:
+            self._randomize_ship_positions()
 
         if self.spawn_behind_asteroid:
             for i in range(self.num_ships):
@@ -122,7 +139,7 @@ class SpaceMinersEnv(gym.Env):
     def step(self, action):
         ax = float(np.clip(action[0], -1, 1)) * MAX_ACCELERATION
         ay = float(np.clip(action[1], -1, 1)) * MAX_ACCELERATION
-        push = bool(action[2] > 0)
+        push = bool(action[2] > self.push_threshold)
 
         # Store action for current ship
         self._pending_actions[self._current_ship] = (ax, ay, push)
@@ -352,6 +369,36 @@ class SpaceMinersEnv(gym.Env):
     # ------------------------------------------------------------------
     # Spawn helpers
     # ------------------------------------------------------------------
+
+    def _randomize_ship_positions(self):
+        """Place ships at random positions on their own half of the field."""
+        g = self.game
+        margin = SHIP_RADIUS_UNITS / PPM + 1  # stay away from walls
+        for player in g.players:
+            # Player 0: left half, Player 1: right half
+            if player.id == 0:
+                x_lo, x_hi = margin, g.width / 2 - margin
+            else:
+                x_lo, x_hi = g.width / 2 + margin, g.width - margin
+            y_lo, y_hi = margin, g.height - margin
+
+            for ship in player.ships:
+                x = self.np_random.uniform(x_lo, x_hi)
+                y = self.np_random.uniform(y_lo, y_hi)
+                ship.body.position = (x, y)
+                ship.body.linearVelocity = (0, 0)
+
+    def _randomize_asteroid_velocities(self):
+        """Give each asteroid a random initial velocity (Gaussian, clamped to MAX_VELOCITY).
+
+        random_asteroid_velocity is std in game units/tick. Convert to Box2D units
+        by dividing by (PPM * 0.1) since game velocity = box2d_vel * PPM * 0.1.
+        """
+        scale = self.random_asteroid_velocity / (PPM * 0.1)
+        for a in self.game.asteroids:
+            vx = self.np_random.normal(0, scale)
+            vy = self.np_random.normal(0, scale)
+            a.body.linearVelocity = (vx, vy)
 
     def _teleport_behind_asteroid(self, ship_idx=0):
         """Place a ship behind the nearest asteroid (opposite side from our base)."""
