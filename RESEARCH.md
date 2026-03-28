@@ -287,7 +287,23 @@ Config: Resume from BC epoch 15, 512×4, enriched obs, ent_coef=0.001, lr=1.5e-4
 | 96M   | 100%  | 320       | 0.47 |
 | 100M  | 100%  | 306       | 0.45 |
 
-**Best model**: `runs/exp22_bc_ppo/model.zip` — deterministic score 295 vs 20 (idle).
+### Exp23: vs Collector opponent (STRONG → COLLAPSED)
+Config: Resume from exp22, vs collector, same env setup, lr=1.5e-4, ent_coef=0.001, 100M steps.
+Result: **97-99% win rate for 85M steps**, scoring 270-310 vs collector. Then sudden collapse at ~90M — win rate crashed to 9%.
+
+| Steps | Win % | Avg Score | Std | Clip Frac |
+|-------|-------|-----------|-----|-----------|
+| 0.8M  | 98%   | 270       | 0.45 | 0.14 |
+| 29M   | 98%   | 293       | 0.37 | 0.16 |
+| 57M   | 98%   | 284       | 0.31 | 0.22 |
+| 76M   | 99%   | 293       | 0.28 | 0.25 |
+| 85M   | 98%   | 310       | 0.27 | 0.23 |
+| 95M   | **13%** | 42      | 0.27 | 0.27 |
+| 100M  | 9%    | 39        | 0.27 | 0.29 |
+
+**Collapse analysis**: std dropped to 0.27 (near-deterministic) while clip_fraction climbed to 0.29. The policy became too rigid to recover from bad updates. Self-reinforcing: slight degradation → bad data → worse updates → collapse.
+
+**Best model**: `runs/exp23_vs_collector/checkpoints/train_84994560_steps.zip` — 98% win rate vs collector, det score 210 vs 30.
 
 ### Key Findings (BC + PPO Era)
 1. **BC provides the critical bootstrap**: PPO from scratch plateaus at ~65% vs idle. BC warm-start gives 68% from the start, and PPO improves it to 100%.
@@ -296,4 +312,5 @@ Config: Resume from BC epoch 15, 512×4, enriched obs, ent_coef=0.001, lr=1.5e-4
 4. **ent_coef=0.001 is essential**: 0.01 causes entropy explosion with sparse reward. 0.001 keeps std stable.
 5. **Low lr after BC**: 1.5e-4 prevents destroying BC-learned behavior while allowing gradual improvement.
 6. **Random env setup helps**: Random asteroid velocity, ship positions, and sides increase diversity and prevent overfitting to specific initial conditions.
-7. **Next**: Test vs collector/random opponents, self-play, competition evaluation.
+7. **Late-training collapse**: When std drops below ~0.3 and clip_fraction exceeds ~0.25, the policy becomes fragile. Need target_kl, higher ent_coef, or lr decay for long runs.
+8. **Next**: Add target_kl or ent_coef floor to prevent collapse. Test self-play.
