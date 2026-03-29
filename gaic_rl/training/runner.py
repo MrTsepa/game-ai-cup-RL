@@ -132,6 +132,7 @@ def run_ppo_phase(phase: PPOPhaseConfig, model, config: TrainConfig, run_dir: Pa
         gae_lambda=ppo_cfg.gae_lambda,
         ent_coef=ppo_cfg.ent_coef,
         learning_rate=ppo_cfg.lr,
+        target_kl=ppo_cfg.target_kl,
         verbose=1,
         tensorboard_log=str(run_dir / "tb"),
     )
@@ -173,6 +174,28 @@ def run_ppo_phase(phase: PPOPhaseConfig, model, config: TrainConfig, run_dir: Pa
     return model
 
 
+def _init_wandb(config: TrainConfig, run_dir: Path):
+    """Initialize wandb if WANDB_PROJECT env var is set."""
+    import os
+    project = os.environ.get("WANDB_PROJECT")
+    if not project:
+        return None
+    try:
+        import wandb
+        run = wandb.init(
+            project=project,
+            name=config.run,
+            config=_asdict_clean(config),
+            dir=str(run_dir),
+            sync_tensorboard=True,
+        )
+        print(f"Wandb: {run.url}")
+        return run
+    except Exception as e:
+        print(f"Wandb init failed: {e}")
+        return None
+
+
 def run_training(config: TrainConfig):
     """Execute all phases in order, carrying the model forward."""
     run_dir = Path("runs") / config.run
@@ -181,6 +204,8 @@ def run_training(config: TrainConfig):
     # Save resolved config for reproducibility
     config_json = run_dir / "config.json"
     config_json.write_text(json.dumps(_asdict_clean(config), indent=2))
+
+    wb_run = _init_wandb(config, run_dir)
 
     if not config.phases:
         print("No phases defined — nothing to do.")
@@ -215,6 +240,10 @@ def run_training(config: TrainConfig):
         ))
         mean_reward, std_reward = evaluate_policy(model, eval_env, n_eval_episodes=config.eval_episodes)
         print(f"Eval: mean_reward={mean_reward:.2f} +/- {std_reward:.2f}")
+
+    if wb_run is not None:
+        import wandb
+        wandb.finish()
 
 
 def main():

@@ -102,7 +102,7 @@ class RewardConfig:
 
 @dataclass
 class EnvConfig:
-    opponent: str = "idle"
+    opponent: str | dict = "idle"  # str or dict of {opponent: proportion}
     max_ticks: int = 500
     num_ships: int = 1
     obs_mode: str = "default"  # "default", "enriched", "ego"
@@ -128,6 +128,7 @@ class PPOConfig:
     gae_lambda: float = 0.95
     ent_coef: float = 0.01
     lr: float = 3e-4
+    target_kl: float | None = None  # early-stop epochs if KL exceeds this
 
 
 # ---------------------------------------------------------------------------

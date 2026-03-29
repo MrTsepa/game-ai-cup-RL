@@ -40,7 +40,7 @@ class SpaceMinersEnv(gym.Env):
 
     def __init__(
         self,
-        opponent: str = "random",
+        opponent: str | dict = "random",
         max_ticks: int = 1000,
         num_ships: int = 1,
         obs_mode: str = "default",
@@ -59,7 +59,8 @@ class SpaceMinersEnv(gym.Env):
         self.max_ticks = max_ticks
         self.num_ships = num_ships
         self.obs_mode = obs_mode
-        self.opponent = opponent
+        self.opponent_config = opponent  # str or dict
+        self.opponent = opponent if isinstance(opponent, str) else None  # resolved per episode
         self.render_mode = render_mode
         self.reward_config = reward_config or RewardConfig()
         self.spawn_behind_asteroid = spawn_behind_asteroid
@@ -67,6 +68,23 @@ class SpaceMinersEnv(gym.Env):
         self.random_asteroid_velocity = random_asteroid_velocity
         self.random_ship_positions = random_ship_positions
         self.random_side = random_side
+
+        # Parse opponent mix
+        if isinstance(opponent, dict):
+            self._opp_names = list(opponent.keys())
+            self._opp_weights = [opponent[k] for k in self._opp_names]
+        else:
+            self._opp_names = [opponent]
+            self._opp_weights = [1.0]
+
+        # Pre-create C++ opponents
+        self._cpp_opponents = {}
+        from gaic_rl.opponents import CppOpponent
+        for name in self._opp_names:
+            if name.startswith("cpp:"):
+                cpp_name = name.split(":")[1]
+                if cpp_name not in self._cpp_opponents:
+                    self._cpp_opponents[cpp_name] = CppOpponent(cpp_name)
 
         self._obs_dim = obs_dim(num_ships, obs_mode)
         self.observation_space = spaces.Box(
@@ -98,6 +116,8 @@ class SpaceMinersEnv(gym.Env):
 
     def reset(self, *, seed=None, options=None):
         super().reset(seed=seed)
+        # Pick opponent for this episode
+        self.opponent = self.np_random.choice(self._opp_names, p=self._opp_weights)
         if self.random_side:
             self.player_id = int(self.np_random.integers(0, 2))
             self.opp_id = 1 - self.player_id
@@ -115,6 +135,11 @@ class SpaceMinersEnv(gym.Env):
         self._prev_score_diff = 0.0
         self._current_ship = 0
         self._pending_actions = [None] * self.num_ships
+
+        if self.opponent.startswith("cpp:"):
+            cpp_name = self.opponent.split(":")[1]
+            self._cpp_opponents[cpp_name].init(self.opp_id, GAME_WIDTH, GAME_HEIGHT)
+            self._cpp_opponents[cpp_name].reset()
 
         if self.random_asteroid_velocity > 0:
             self._randomize_asteroid_velocities()
@@ -460,8 +485,22 @@ class SpaceMinersEnv(gym.Env):
             return {"commands": commands}
         elif self.opponent == "collector":
             return self._collector_action()
+        elif self.opponent.startswith("cpp:"):
+            return self._cpp_opponent_action()
         else:
             raise ValueError(f"Unknown opponent: {self.opponent}")
+
+    def _cpp_opponent_action(self):
+        """Get action from C++ strategy opponent."""
+        state = self.game.to_dict()
+        cpp_state = {
+            "player": state["players"][self.opp_id],
+            "opponent": state["players"][self.player_id],
+            "asteroids": state["asteroids"],
+            "tick": state["tick"],
+        }
+        cpp_name = self.opponent.split(":")[1]
+        return self._cpp_opponents[cpp_name].get_action(cpp_state)
 
     def _collector_action(self):
         """Greedy collector bot: navigate to nearest asteroid, push toward base."""

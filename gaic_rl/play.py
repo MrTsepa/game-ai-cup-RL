@@ -12,7 +12,7 @@ from gaic_rl.utils import round_floats
 def main():
     parser = argparse.ArgumentParser(description="Run a trained agent and save replay")
     parser.add_argument("--model", default="ppo_space_miners.zip", help="Model .zip path, or run name (loads runs/<name>/model.zip)")
-    parser.add_argument("--opponent", default="idle", choices=["idle", "random", "collector"])
+    parser.add_argument("--opponent", default="idle")
     parser.add_argument("--max-ticks", type=int, default=500)
     parser.add_argument("--replay", default="replays/rl_agent.replay")
     parser.add_argument("--seed", type=int, default=42)
