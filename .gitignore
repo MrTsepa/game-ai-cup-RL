@@ -17,3 +17,4 @@ replays/
 # IDE
 .idea/
 .vscode/
+.env

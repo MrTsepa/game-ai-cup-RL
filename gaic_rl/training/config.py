@@ -116,7 +116,9 @@ class EnvConfig:
 
 @dataclass
 class ModelConfig:
+    arch: str = "mlp"  # "mlp" or "transformer"
     net_arch: list[int] = field(default_factory=lambda: [256, 256])
+    embed_dim: int = 128  # transformer embed dim
 
 
 @dataclass
@@ -127,6 +129,7 @@ class PPOConfig:
     gamma: float = 0.995
     gae_lambda: float = 0.95
     ent_coef: float = 0.01
+    vf_coef: float = 0.5  # value function loss coefficient
     lr: float = 3e-4
     target_kl: float | None = None  # early-stop epochs if KL exceeds this
 
@@ -177,6 +180,7 @@ class TrainConfig:
     reward: RewardConfig = field(default_factory=RewardConfig)
     ppo: PPOConfig = field(default_factory=PPOConfig)
     phases: list[PhaseConfig] = field(default_factory=list)
+    device: str = "auto"  # "auto", "cpu", "mps", "cuda"
     checkpoint_freq: int = 50_000
     eval_episodes: int = 50
     log_window: int = 100  # episodes per TB data point for custom metrics

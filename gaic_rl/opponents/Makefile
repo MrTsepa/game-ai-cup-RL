@@ -8,7 +8,13 @@ else
   EXT = .so
 endif
 
-all: s3$(EXT)
+all: s1$(EXT) s2$(EXT) s3$(EXT)
+
+s1$(EXT): s1_lib.cpp json.hpp
+	$(CXX) $(CXXFLAGS) -o $@ s1_lib.cpp
+
+s2$(EXT): s2_lib.cpp json.hpp
+	$(CXX) $(CXXFLAGS) -o $@ s2_lib.cpp
 
 s3$(EXT): s3_lib.cpp json.hpp
 	$(CXX) $(CXXFLAGS) -o $@ s3_lib.cpp

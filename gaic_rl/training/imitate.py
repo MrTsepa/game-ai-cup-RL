@@ -287,12 +287,14 @@ def behavior_clone(model, obs, acts, epochs=10, batch_size=256, lr=1e-3, tb_dir=
     indices = np.random.permutation(n_total)
     train_idx, val_idx = indices[:n_train], indices[n_train:]
 
-    train_obs = torch.FloatTensor(obs[train_idx]).to(device)
-    train_acts = torch.FloatTensor(acts[train_idx]).to(device)
-    val_obs = torch.FloatTensor(obs[val_idx]).to(device)
-    val_acts = torch.FloatTensor(acts[val_idx]).to(device)
+    # Keep data on CPU, move batches to device in training loop
+    train_obs = torch.FloatTensor(obs[train_idx])
+    train_acts = torch.FloatTensor(acts[train_idx])
+    val_obs = torch.FloatTensor(obs[val_idx])
+    val_acts = torch.FloatTensor(acts[val_idx])
 
-    train_loader = DataLoader(TensorDataset(train_obs, train_acts), batch_size=batch_size, shuffle=True)
+    train_loader = DataLoader(TensorDataset(train_obs, train_acts), batch_size=batch_size, shuffle=True,
+                              pin_memory=(str(device) != "cpu"))
 
     print(f"Train: {n_train}, Val: {n_val}")
 
@@ -307,6 +309,7 @@ def behavior_clone(model, obs, acts, epochs=10, batch_size=256, lr=1e-3, tb_dir=
         total_loss = 0
         n = 0
         for batch_obs, batch_acts in train_loader:
+            batch_obs, batch_acts = batch_obs.to(device), batch_acts.to(device)
             features = model.policy.extract_features(batch_obs, model.policy.features_extractor)
             latent_pi = model.policy.mlp_extractor.forward_actor(features)
             mean_actions = model.policy.action_net(latent_pi)
@@ -325,13 +328,23 @@ def behavior_clone(model, obs, acts, epochs=10, batch_size=256, lr=1e-3, tb_dir=
 
         train_loss = total_loss / n
 
-        # Validation
+        # Validation (batched to avoid OOM on GPU)
         model.policy.set_training_mode(False)
+        val_loader = DataLoader(TensorDataset(val_obs, val_acts), batch_size=batch_size, shuffle=False,
+                                pin_memory=(str(device) != "cpu"))
+        val_total, val_n = 0.0, 0
+        val_per_dim = [0.0, 0.0, 0.0]
         with torch.no_grad():
-            features = model.policy.extract_features(val_obs, model.policy.features_extractor)
-            latent_pi = model.policy.mlp_extractor.forward_actor(features)
-            pred = model.policy.action_net(latent_pi)
-            val_loss = mse(pred, val_acts).item()
+            for vb_obs, vb_acts in val_loader:
+                vb_obs, vb_acts = vb_obs.to(device), vb_acts.to(device)
+                features = model.policy.extract_features(vb_obs, model.policy.features_extractor)
+                latent_pi = model.policy.mlp_extractor.forward_actor(features)
+                pred = model.policy.action_net(latent_pi)
+                val_total += mse(pred, vb_acts).item() * len(vb_obs)
+                for i in range(3):
+                    val_per_dim[i] += nn.functional.mse_loss(pred[:, i], vb_acts[:, i]).item() * len(vb_obs)
+                val_n += len(vb_obs)
+        val_loss = val_total / val_n
 
         marker = ""
         if val_loss < best_val_loss:
@@ -341,12 +354,11 @@ def behavior_clone(model, obs, acts, epochs=10, batch_size=256, lr=1e-3, tb_dir=
         print(f"Epoch {epoch + 1}/{epochs}: train={train_loss:.4f} val={val_loss:.4f}{marker}")
 
         if writer:
-            writer.add_scalar("bc/train_loss", train_loss, epoch)
-            writer.add_scalar("bc/val_loss", val_loss, epoch)
-
-            with torch.no_grad():
-                for i, name in enumerate(["ax", "ay", "push"]):
-                    writer.add_scalar(f"bc/val_loss_{name}", nn.functional.mse_loss(pred[:, i], val_acts[:, i]).item(), epoch)
+            writer.add_scalar("bc/train_loss", train_loss, global_step)
+            writer.add_scalar("bc/val_loss", val_loss, global_step)
+            for i, name in enumerate(["ax", "ay", "push"]):
+                writer.add_scalar(f"bc/val_loss_{name}", val_per_dim[i] / val_n, global_step)
+            writer.flush()
 
         if checkpoint_dir and (epoch + 1) % checkpoint_freq == 0:
             ckpt_path = Path(checkpoint_dir) / f"bc_epoch_{epoch + 1}"
@@ -370,6 +382,9 @@ def main():
     parser.add_argument("--obs-mode", default="enriched", choices=["default", "enriched", "ego"])
     parser.add_argument("--both-sides", action="store_true", help="Clone both players, not just winner")
     parser.add_argument("--checkpoint-freq", type=int, default=50, help="Save checkpoint every N epochs")
+    parser.add_argument("--arch", default="mlp", choices=["mlp", "transformer"], help="Model architecture")
+    parser.add_argument("--embed-dim", type=int, default=192, help="Transformer embed dim")
+    parser.add_argument("--device", default="auto", help="Device: cpu, mps, cuda, auto")
     args = parser.parse_args()
 
     print(f"Parsing replays from {args.replay_dir}...")
@@ -383,12 +398,36 @@ def main():
                               num_ships=args.num_ships, obs_mode=args.obs_mode)
 
     vec_env = make_vec_env(make_env, n_envs=1)
-    policy_kwargs = dict(net_arch=dict(pi=args.net, vf=args.net))
+
+    if args.arch == "transformer":
+        from gaic_rl.training.transformer import TransformerFeatureExtractor
+        policy_kwargs = dict(
+            features_extractor_class=TransformerFeatureExtractor,
+            features_extractor_kwargs=dict(embed_dim=args.embed_dim, n_heads=4, n_layers=2, features_dim=args.embed_dim),
+            net_arch=dict(pi=[args.embed_dim], vf=[args.embed_dim]),
+        )
+    else:
+        policy_kwargs = dict(net_arch=dict(pi=args.net, vf=args.net))
+
+    # Resolve device
+    if args.device == "auto":
+        import torch
+        if torch.cuda.is_available():
+            device = "cuda"
+        elif torch.backends.mps.is_available():
+            device = "mps"
+        else:
+            device = "cpu"
+    else:
+        device = args.device
+
     model = PPO(
         "MlpPolicy", vec_env,
         policy_kwargs=policy_kwargs,
         n_steps=2048, batch_size=128, verbose=0,
+        device=device,
     )
+    print(f"Device: {device}")
 
     run_dir = Path("runs") / args.run
     run_dir.mkdir(parents=True, exist_ok=True)

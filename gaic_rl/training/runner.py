@@ -4,6 +4,9 @@ import argparse
 import json
 from pathlib import Path
 
+from dotenv import load_dotenv
+load_dotenv()
+
 import numpy as np
 
 from stable_baselines3 import PPO
@@ -72,6 +75,21 @@ def _make_env(env_cfg, reward_cfg):
     return _init
 
 
+def _build_policy_kwargs(model_cfg):
+    """Build policy_kwargs from model config, supporting MLP and transformer."""
+    if model_cfg.arch == "transformer":
+        from gaic_rl.training.transformer import TransformerFeatureExtractor
+        return dict(
+            features_extractor_class=TransformerFeatureExtractor,
+            features_extractor_kwargs=dict(
+                embed_dim=model_cfg.embed_dim, n_heads=4, n_layers=2,
+                features_dim=model_cfg.embed_dim,
+            ),
+            net_arch=dict(pi=[model_cfg.embed_dim], vf=[model_cfg.embed_dim]),
+        )
+    return dict(net_arch=dict(pi=model_cfg.net_arch, vf=model_cfg.net_arch))
+
+
 def run_bc_phase(phase: BCPhaseConfig, model, config: TrainConfig, run_dir: Path):
     """Run a behavior-cloning phase."""
     env_cfg = resolve_env(phase, config)
@@ -79,7 +97,7 @@ def run_bc_phase(phase: BCPhaseConfig, model, config: TrainConfig, run_dir: Path
 
     if model is None:
         vec_env = make_vec_env(_make_env(env_cfg, reward_cfg), n_envs=1)
-        policy_kwargs = dict(net_arch=dict(pi=config.model.net_arch, vf=config.model.net_arch))
+        policy_kwargs = _build_policy_kwargs(config.model)
         model = PPO(
             "MlpPolicy", vec_env,
             policy_kwargs=policy_kwargs,
@@ -119,8 +137,19 @@ def run_ppo_phase(phase: PPOPhaseConfig, model, config: TrainConfig, run_dir: Pa
     else:
         vec_env = make_vec_env(_make_env(env_cfg, reward_cfg), n_envs=phase.n_envs, vec_env_cls=SubprocVecEnv)
 
-    policy_kwargs = dict(net_arch=dict(pi=config.model.net_arch, vf=config.model.net_arch))
+    policy_kwargs = _build_policy_kwargs(config.model)
     old_policy_state = model.policy.state_dict() if model is not None else None
+
+    device = config.device
+    if device == "auto":
+        import torch
+        if torch.cuda.is_available():
+            device = "cuda"
+        elif torch.backends.mps.is_available():
+            device = "mps"
+        else:
+            device = "cpu"
+    print(f"  Device: {device}")
 
     model = PPO(
         "MlpPolicy", vec_env,
@@ -131,10 +160,12 @@ def run_ppo_phase(phase: PPOPhaseConfig, model, config: TrainConfig, run_dir: Pa
         gamma=ppo_cfg.gamma,
         gae_lambda=ppo_cfg.gae_lambda,
         ent_coef=ppo_cfg.ent_coef,
+        vf_coef=ppo_cfg.vf_coef,
         learning_rate=ppo_cfg.lr,
         target_kl=ppo_cfg.target_kl,
         verbose=1,
         tensorboard_log=str(run_dir / "tb"),
+        device=device,
     )
 
     if old_policy_state is not None:
@@ -182,15 +213,16 @@ def _init_wandb(config: TrainConfig, run_dir: Path):
         return None
     try:
         import wandb
-        run = wandb.init(
+        wandb.init(
             project=project,
             name=config.run,
             config=_asdict_clean(config),
             dir=str(run_dir),
             sync_tensorboard=True,
         )
-        print(f"Wandb: {run.url}")
-        return run
+        wandb.define_metric("*", step_metric="global_step")
+        print(f"Wandb: {wandb.run.url}")
+        return True
     except Exception as e:
         print(f"Wandb init failed: {e}")
         return None
@@ -205,7 +237,7 @@ def run_training(config: TrainConfig):
     config_json = run_dir / "config.json"
     config_json.write_text(json.dumps(_asdict_clean(config), indent=2))
 
-    wb_run = _init_wandb(config, run_dir)
+    wb_cb = _init_wandb(config, run_dir)
 
     if not config.phases:
         print("No phases defined — nothing to do.")
@@ -241,7 +273,7 @@ def run_training(config: TrainConfig):
         mean_reward, std_reward = evaluate_policy(model, eval_env, n_eval_episodes=config.eval_episodes)
         print(f"Eval: mean_reward={mean_reward:.2f} +/- {std_reward:.2f}")
 
-    if wb_run is not None:
+    if wb_cb:
         import wandb
         wandb.finish()
 

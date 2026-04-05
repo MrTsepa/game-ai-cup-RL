@@ -305,6 +305,126 @@ Result: **97-99% win rate for 85M steps**, scoring 270-310 vs collector. Then su
 
 **Best model**: `runs/exp23_vs_collector/checkpoints/train_84994560_steps.zip` — 98% win rate vs collector, det score 210 vs 30.
 
+### Exp24: vs cpp:s3, MLP baseline (FLAT)
+Config: Resume from exp23 best checkpoint (84M), net_arch [512,512,512,512], mixed opponents (80% cpp:s3, 10% idle, 10% collector), 128 envs, batch_size=2048, lr=1.5e-4, ent_coef=0.002, target_kl=0.015, 100M steps.
+
+Result: **~55-64% win rate throughout**, no meaningful improvement over 100M steps. Scores ~415-517, oscillating without trend. Policy already competitive vs s3 from exp23 warmstart but PPO couldn't push further.
+
+| Steps | Win % | Avg Score | Std   | Clip Frac |
+|-------|-------|-----------|-------|-----------|
+| 0.8M  | 59%   | 517       | 0.27  | 0.16      |
+| 29M   | 55%   | 466       | 0.25  | 0.14      |
+| 57M   | 57%   | 473       | 0.23  | 0.14      |
+| 85M   | 59%   | 451       | 0.22  | 0.14      |
+| 100M  | 54%   | 419       | 0.22  | 0.14      |
+
+**Analysis**: std steadily decayed (0.27→0.22) with no win rate gain — policy collapsed toward a fixed strategy without improving. target_kl kept clip_fraction stable but couldn't drive exploration.
+
+### Exp25: vs cpp:s3 with big model (NO TB LOGS)
+Config: Resume from exp23 best checkpoint (84M), net_arch [512,512,512,512], same opponents as exp24, 512 envs, batch_size=8192, lr=7.5e-5, ent_coef=0.002, target_kl=0.015, 100M steps.
+
+Result: Ran on cloud, no TensorBoard logs saved locally. Checkpoint exists at 100M steps (`runs/exp25_vs_s3_big/checkpoints/train_99993600_steps.zip`).
+
+### Exp26: Continue exp25 training (NOT RUN)
+Config: Resume from exp25@100M, same opponents and env setup, ent_coef bumped to 0.004, lr doubled to 1.5e-4, 200M more steps.
+
+Rationale: Continue training with higher entropy and learning rate to push past any plateau from exp25's conservative hyperparameters. No run directory found.
+
+### Exp27: Transformer architecture + PPO (FLAT — 10-20% WIN RATE)
+Config: Transformer feature extractor (embed_dim=128, 2 layers, 4 heads), BC warmstart from bc_transformer_v2, mixed opponents (80% collector, 20% cpp:s3), 128 envs, lr=1.5e-4, ent_coef=0.002, target_kl=0.015, 100M steps. Ran ~49M steps.
+
+Result: **Win rate stuck at 10-20%** across 49M steps. Score oscillated 56-150 with no upward trend. Reward stayed deeply negative. Transformer failed to learn beyond BC initialization.
+
+| Steps | Win % | Avg Score | Std   | Clip Frac |
+|-------|-------|-----------|-------|-----------|
+| 0.8M  | 27%   | 150       | 1.00  | 0.07      |
+| 10M   | 11%   | 88        | 1.00  | 0.07      |
+| 20M   | 15%   | 84        | 0.99  | 0.12      |
+| 30M   | 12%   | 76        | 0.98  | 0.04      |
+| 40M   | 14%   | 65        | 0.96  | 0.02      |
+| 49M   | 20%   | 96        | 0.94  | 0.02      |
+
+**Analysis**: std started at ~1.0 (very high — BC warmstart didn't transfer well to transformer) and clip_fraction collapsed to 0.02 by 30M, meaning updates became negligibly small. The transformer architecture with CLS-token pooling couldn't effectively learn from PPO signal. Possible causes: (1) BC warmstart incompatible with transformer (trained separately), (2) entity tokenization loses spatial relationships the MLP captures, (3) CLS token bottleneck.
+
+### Exp28: Transformer vs collector (FLAT — 7-16% WIN RATE)
+Config: Same transformer setup as exp27, but vs pure collector opponent (no cpp:s3 mixing). BC warmstart from bc_transformer_v2, 128 envs, 100M steps. Ran ~38M steps.
+
+Result: **Win rate 7-16%**, worse than exp27. Score drifted down from 94 to 55 over training. No learning signal.
+
+| Steps | Win % | Avg Score | Std   | Clip Frac |
+|-------|-------|-----------|-------|-----------|
+| 0.8M  | 22%   | 94        | 1.00  | 0.08      |
+| 10M   | 14%   | 62        | 1.00  | 0.07      |
+| 20M   | 13%   | 59        | 1.00  | 0.10      |
+| 30M   | 9%    | 48        | 1.00  | 0.08      |
+| 38M   | 7%    | 55        | 0.99  | 0.04      |
+
+**Analysis**: Even against pure collector (where MLP achieved 98% in exp23), the transformer couldn't learn. std stayed ~1.0 the entire run — the policy barely moved from random. Confirms transformer architecture needs fundamental changes: better BC pretraining, different pooling, or architectural modifications before PPO can build on it.
+
+### Exp29: Transformer + reward scaling (BEST TRANSFORMER — 86% WIN RATE)
+Config: Transformer (embed_dim=128), BC warmstart from bc_transformer_v2, vs collector, max_ticks=250, **score_weight=0.03** (100x reduction from 3.0), batch_size=512, 128 envs, 100M steps.
+
+Result: **Reward scaling fixed transformer training.** Win rate climbed from 19% to 86%. Score reached 97. std finally dropped (1.0→0.87).
+
+| Steps | Win % | Avg Score | Std   | Clip Frac | PG Loss |
+|-------|-------|-----------|-------|-----------|---------|
+| 0.8M  | 19%   | 27        | 1.00  | 0.10      | +0.003  |
+| 25M   | 50%   | 55        | 0.97  | 0.07      | +0.004  |
+| 50M   | 75%   | 77        | 0.93  | 0.05      | +0.001  |
+| 75M   | 87%   | 92        | 0.89  | 0.04      | +0.002  |
+| 100M  | 86%   | 97        | 0.87  | 0.06      | +0.004  |
+
+**Key insight**: With score_weight=3.0, value_loss (57–329) dominated policy_gradient_loss (0.001–0.01) by ~10,000x. The value head's gradient drowned out the policy signal. Reducing score_weight to 0.03 brought value_loss to ~0.04–0.11, same order as policy loss. Also reduced max_ticks from 1000→250 and batch_size from 2048→512 (4 minibatches per epoch instead of 1).
+
+### Exp30: Transformer + lower vf_coef (WEAKER)
+Config: Same as exp29 but vf_coef=0.1 (default 0.5). 100M steps.
+
+Result: **60% win rate** — worse than exp29's 86%. Lower vf_coef let the value head fall behind, producing noisier advantages.
+
+| Steps | Win % | Avg Score | Std   | Clip Frac |
+|-------|-------|-----------|-------|-----------|
+| 0.8M  | 18%   | 29        | 1.00  | 0.11      |
+| 50M   | 42%   | 48        | 0.92  | 0.04      |
+| 100M  | 60%   | 66        | 0.86  | 0.02      |
+
+### Exp31: Transformer vs easy opponents (98% WIN RATE)
+Config: Same as exp29 but opponents = 90% idle / 10% collector. 100M steps.
+
+Result: **98–100% win rate** against easy mix. Confirms transformer can learn with sufficient reward signal.
+
+| Steps | Win % | Avg Score | Std   | Clip Frac |
+|-------|-------|-----------|-------|-----------|
+| 0.8M  | 35%   | 19        | 1.00  | 0.11      |
+| 25M   | 90%   | 68        | 0.94  | 0.07      |
+| 50M   | 97%   | 88        | 0.90  | 0.05      |
+| 75M   | 98%   | 93        | 0.88  | 0.05      |
+| 100M  | 98%   | 90        | 0.87  | 0.05      |
+
+### Exp32: Transformer harder opponents from exp29 (IN PROGRESS)
+Config: Resume from exp29, opponents = 70% collector / 30% cpp:s3, vf_coef=0.5. 100M steps.
+
+Result at 42M: **70-82% win rate**, score ~95-114. Value loss rising (0.05→0.09) as critic adapts to harder opponents.
+
+| Steps | Win % | Avg Score | Std   | VF Loss | PG Loss |
+|-------|-------|-----------|-------|---------|---------|
+| 0.8M  | 79%   | 95        | 0.87  | 0.049   | +0.001  |
+| 20M   | 73%   | 102       | 0.86  | 0.085   | +0.004  |
+| 42M   | 70%   | 102       | 0.84  | 0.083   | +0.005  |
+
+### Exp33: Transformer harder opponents from exp31, MPS (IN PROGRESS)
+Config: Resume from exp31 (easy opponents), opponents = 70% collector / 30% cpp:s3, device=auto (MPS). 100M steps.
+
+Result at 48M: **63-80% win rate**, score ~97-117. Similar trajectory to exp32.
+
+| Steps | Win % | Avg Score | Std   | VF Loss | PG Loss |
+|-------|-------|-----------|-------|---------|---------|
+| 0.8M  | 63%   | 105       | 0.87  | 0.068   | +0.005  |
+| 20M   | 73%   | 107       | 0.85  | 0.088   | +0.003  |
+| 48M   | 63%   | 101       | 0.84  | 0.101   | +0.003  |
+
+### Exp34: Transformer with value warmup (IN PROGRESS)
+Config: Resume from exp29, opponents = 70% collector / 30% cpp:s3, device=auto (MPS). **Phase 1**: 10M steps with frozen policy (value head only). **Phase 2**: 100M steps full PPO. Tests whether warming up the value function on harder opponents before policy updates improves learning.
+
 ### Key Findings (BC + PPO Era)
 1. **BC provides the critical bootstrap**: PPO from scratch plateaus at ~65% vs idle. BC warm-start gives 68% from the start, and PPO improves it to 100%.
 2. **Both-sides data works**: Training on both player perspectives (1.8M samples) generalizes well.
@@ -313,4 +433,11 @@ Result: **97-99% win rate for 85M steps**, scoring 270-310 vs collector. Then su
 5. **Low lr after BC**: 1.5e-4 prevents destroying BC-learned behavior while allowing gradual improvement.
 6. **Random env setup helps**: Random asteroid velocity, ship positions, and sides increase diversity and prevent overfitting to specific initial conditions.
 7. **Late-training collapse**: When std drops below ~0.3 and clip_fraction exceeds ~0.25, the policy becomes fragile. Need target_kl, higher ent_coef, or lr decay for long runs.
-8. **Next**: Add target_kl or ent_coef floor to prevent collapse. Test self-play.
+
+### Key Findings (Transformer Era)
+1. **Reward scaling is critical**: With score_weight=3.0, value_loss dominated by ~10,000x, drowning policy gradient signal. score_weight=0.03 balanced the loss components and enabled learning.
+2. **Shorter episodes help**: max_ticks=250 (vs 1000) reduces return variance and makes value estimation easier.
+3. **Minibatch diversity matters**: batch_size=512 with n_steps=2048 gives 4 minibatches per epoch vs 1 with batch_size=2048.
+4. **vf_coef=0.5 > 0.1**: Lower vf_coef hurt — the value head needs sufficient gradient to keep up.
+5. **Transformer BC warmstart is weak**: std starts at ~1.0 (near-random). MLP BC warmstart gives std ~0.3 immediately. Transformer needs PPO to do more work.
+6. **Next**: Evaluate value warmup (exp34). Try self-play. Consider improving BC pretraining for transformer.
