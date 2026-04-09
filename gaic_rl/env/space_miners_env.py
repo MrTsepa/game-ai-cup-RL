@@ -77,14 +77,19 @@ class SpaceMinersEnv(gym.Env):
             self._opp_names = [opponent]
             self._opp_weights = [1.0]
 
-        # Pre-create C++ opponents
+        # Pre-create C++ opponents (shared lib or subprocess)
         self._cpp_opponents = {}
-        from gaic_rl.opponents import CppOpponent
+        self._sub_opponents = {}
+        from gaic_rl.opponents import CppOpponent, SubprocessOpponent
         for name in self._opp_names:
             if name.startswith("cpp:"):
                 cpp_name = name.split(":")[1]
                 if cpp_name not in self._cpp_opponents:
                     self._cpp_opponents[cpp_name] = CppOpponent(cpp_name)
+            elif name.startswith("sub:"):
+                sub_name = name.split(":")[1]
+                if sub_name not in self._sub_opponents:
+                    self._sub_opponents[sub_name] = SubprocessOpponent(sub_name)
 
         self._obs_dim = obs_dim(num_ships, obs_mode)
         self.observation_space = spaces.Box(
@@ -140,6 +145,10 @@ class SpaceMinersEnv(gym.Env):
             cpp_name = self.opponent.split(":")[1]
             self._cpp_opponents[cpp_name].init(self.opp_id, GAME_WIDTH, GAME_HEIGHT)
             self._cpp_opponents[cpp_name].reset()
+        elif self.opponent.startswith("sub:"):
+            sub_name = self.opponent.split(":")[1]
+            self._sub_opponents[sub_name].reset()
+            self._sub_opponents[sub_name].init(self.opp_id, GAME_WIDTH, GAME_HEIGHT)
 
         if self.random_asteroid_velocity > 0:
             self._randomize_asteroid_velocities()
@@ -487,6 +496,8 @@ class SpaceMinersEnv(gym.Env):
             return self._collector_action()
         elif self.opponent.startswith("cpp:"):
             return self._cpp_opponent_action()
+        elif self.opponent.startswith("sub:"):
+            return self._sub_opponent_action()
         else:
             raise ValueError(f"Unknown opponent: {self.opponent}")
 
@@ -501,6 +512,18 @@ class SpaceMinersEnv(gym.Env):
         }
         cpp_name = self.opponent.split(":")[1]
         return self._cpp_opponents[cpp_name].get_action(cpp_state)
+
+    def _sub_opponent_action(self):
+        """Get action from subprocess strategy opponent."""
+        state = self.game.to_dict()
+        sub_state = {
+            "player": state["players"][self.opp_id],
+            "opponent": state["players"][self.player_id],
+            "asteroids": state["asteroids"],
+            "tick": state["tick"],
+        }
+        sub_name = self.opponent.split(":")[1]
+        return self._sub_opponents[sub_name].get_action(sub_state)
 
     def _collector_action(self):
         """Greedy collector bot: navigate to nearest asteroid, push toward base."""

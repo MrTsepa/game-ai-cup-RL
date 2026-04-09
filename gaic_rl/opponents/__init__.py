@@ -1,12 +1,16 @@
-"""C++ strategy opponents loaded as shared libraries via ctypes."""
+"""C++ strategy opponents loaded as shared libraries or subprocess binaries."""
 
 import ctypes
 import json
 import os
+import subprocess
 from pathlib import Path
 
 _LIB_DIR = Path(__file__).parent
 _EXT = ".dylib" if os.uname().sysname == "Darwin" else ".so"
+
+# Search path for compiled strategy binaries (stdin/stdout protocol)
+_GAIC_STRATEGIES = Path(__file__).parent.parent.parent.parent / "gaic" / "strategies"
 
 
 class CppOpponent:
@@ -53,3 +57,54 @@ class CppOpponent:
 
     def reset(self):
         self._reset()
+
+
+class SubprocessOpponent:
+    """Wraps a compiled C++ strategy binary using stdin/stdout protocol."""
+
+    def __init__(self, name):
+        # name like "strategy_5" or "strategy_18"
+        bin_path = _GAIC_STRATEGIES / name / "main"
+        if not bin_path.exists():
+            raise FileNotFoundError(f"Strategy binary not found: {bin_path}")
+        self._bin_path = str(bin_path)
+        self._proc = None
+
+    def init(self, player_index, width, height):
+        if self._proc is not None:
+            self._proc.kill()
+            self._proc.wait()
+        self._proc = subprocess.Popen(
+            [self._bin_path],
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.DEVNULL,
+        )
+        init_data = json.dumps({
+            "player_index": player_index,
+            "width": width,
+            "height": height,
+        })
+        self._proc.stdin.write((init_data + "\n").encode())
+        self._proc.stdin.flush()
+        # Read READY
+        self._proc.stdout.readline()
+
+    def get_action(self, game_state_dict):
+        state_json = json.dumps(game_state_dict)
+        self._proc.stdin.write((state_json + "\n").encode())
+        self._proc.stdin.flush()
+        result = self._proc.stdout.readline().decode().strip()
+        return json.loads(result)
+
+    def reset(self):
+        # Restart the process for a new game
+        if self._proc is not None:
+            self._proc.kill()
+            self._proc.wait()
+            self._proc = None
+
+    def __del__(self):
+        if self._proc is not None:
+            self._proc.kill()
+            self._proc.wait()

@@ -400,30 +400,94 @@ Result: **98–100% win rate** against easy mix. Confirms transformer can learn 
 | 75M   | 98%   | 93        | 0.88  | 0.05      |
 | 100M  | 98%   | 90        | 0.87  | 0.05      |
 
-### Exp32: Transformer harder opponents from exp29 (IN PROGRESS)
+### Exp32: Transformer harder opponents from exp29 (79% WIN RATE)
 Config: Resume from exp29, opponents = 70% collector / 30% cpp:s3, vf_coef=0.5. 100M steps.
 
-Result at 42M: **70-82% win rate**, score ~95-114. Value loss rising (0.05→0.09) as critic adapts to harder opponents.
+Result: **79% win rate**, score ~100. Policy gradient stayed positive — policy not actively improving. Eval reward 78.21.
 
 | Steps | Win % | Avg Score | Std   | VF Loss | PG Loss |
 |-------|-------|-----------|-------|---------|---------|
 | 0.8M  | 79%   | 95        | 0.87  | 0.049   | +0.001  |
-| 20M   | 73%   | 102       | 0.86  | 0.085   | +0.004  |
-| 42M   | 70%   | 102       | 0.84  | 0.083   | +0.005  |
+| 25M   | 73%   | 102       | 0.86  | 0.085   | +0.004  |
+| 50M   | 82%   | 114       | 0.84  | 0.087   | +0.003  |
+| 75M   | 75%   | 100       | 0.82  | 0.082   | +0.004  |
+| 100M  | 79%   | 100       | 0.81  | 0.079   | +0.003  |
 
-### Exp33: Transformer harder opponents from exp31, MPS (IN PROGRESS)
+### Exp33: Transformer harder opponents from exp31 (71% WIN RATE)
 Config: Resume from exp31 (easy opponents), opponents = 70% collector / 30% cpp:s3, device=auto (MPS). 100M steps.
 
-Result at 48M: **63-80% win rate**, score ~97-117. Similar trajectory to exp32.
+Result: **71% win rate** — weaker than exp32. Easy-opponent warmstart (exp31) transferred worse than collector-trained warmstart (exp29). Eval reward 27.87.
 
 | Steps | Win % | Avg Score | Std   | VF Loss | PG Loss |
 |-------|-------|-----------|-------|---------|---------|
 | 0.8M  | 63%   | 105       | 0.87  | 0.068   | +0.005  |
-| 20M   | 73%   | 107       | 0.85  | 0.088   | +0.003  |
-| 48M   | 63%   | 101       | 0.84  | 0.101   | +0.003  |
+| 25M   | 80%   | 117       | 0.85  | 0.092   | +0.002  |
+| 50M   | 73%   | 108       | 0.84  | 0.098   | +0.002  |
+| 75M   | 67%   | 99        | 0.82  | 0.100   | +0.003  |
+| 100M  | 71%   | 101       | 0.81  | 0.089   | +0.005  |
 
-### Exp34: Transformer with value warmup (IN PROGRESS)
-Config: Resume from exp29, opponents = 70% collector / 30% cpp:s3, device=auto (MPS). **Phase 1**: 10M steps with frozen policy (value head only). **Phase 2**: 100M steps full PPO. Tests whether warming up the value function on harder opponents before policy updates improves learning.
+### Exp34: Transformer with value warmup (80% WIN RATE — BEST vs HARDER)
+Config: Resume from exp29, opponents = 70% collector / 30% cpp:s3, device=auto (MPS). **Phase 1**: 10M steps with frozen policy (value head only). **Phase 2**: 100M steps full PPO.
+
+Result: **80% win rate** with policy gradient going **negative** (improving). Value warmup helped the critic adapt to harder opponents before policy updates began. Eval reward 52.91.
+
+Phase 1 (value warmup, 10M steps): Win rate held at ~70% (frozen policy), value_loss 0.048→0.063, std constant at 0.87.
+
+Phase 2 (full PPO, 100M steps):
+
+| Steps | Win % | Avg Score | Std   | VF Loss | PG Loss |
+|-------|-------|-----------|-------|---------|---------|
+| 0.8M  | 72%   | 106       | 0.87  | 0.063   | +0.004  |
+| 25M   | 77%   | 108       | 0.85  | 0.074   | +0.002  |
+| 50M   | 79%   | 105       | 0.83  | 0.073   | +0.001  |
+| 75M   | 78%   | 101       | 0.81  | 0.074   | +0.000  |
+| 100M  | 80%   | 106       | 0.80  | 0.074   | **-0.001** |
+
+**Analysis**: Only experiment where PG loss went negative vs harder opponents. The 10M value warmup gave the critic a head start, producing better advantage estimates. Exp32 (no warmup) had PG loss stuck at +0.003.
+
+### Exp35: Transformer long value warmup (STOPPED — SLOW CONVERGENCE)
+Config: Same as exp34 but longer: **Phase 1**: 50M steps frozen policy. **Phase 2**: 500M steps full PPO. lr=1.5e-4.
+
+Result: Stopped at 363M into phase 2. **80% win rate**, score 115. PG loss stayed positive (+0.003) throughout — lr too high for batch_size=512, causing noisy updates that prevented stable improvement.
+
+| Phase | Steps | Win % | Avg Score | Std   | VF Loss | PG Loss |
+|-------|-------|-------|-----------|-------|---------|---------|
+| warmup | 50M  | 66%   | 100       | 0.87  | 0.068   | 0.000   |
+| train  | 33M  | 78%   | 105       | 0.85  | 0.080   | +0.004  |
+| train  | 100M | 71%   | 92        | 0.81  | 0.081   | +0.004  |
+| train  | 200M | 81%   | 116       | 0.77  | 0.070   | +0.005  |
+| train  | 300M | 90%   | 115       | 0.75  | 0.072   | +0.002  |
+| train  | 363M | 80%   | 115       | 0.74  | 0.068   | +0.003  |
+
+### Exp36: Transformer low lr (BEST POLICY — 89% vs mixed, stopped at 134M)
+Config: Same as exp35 but **lr=3.75e-5** (4x lower, matching linear scaling for batch_size=512). 50M value warmup + 500M train. Stopped at 134M into phase 2.
+
+Result: **89% win rate** vs 70% collector / 30% s3, score 126. Best checkpoint at 130M steps.
+
+| Phase | Steps | Win % | Avg Score | Std   | VF Loss | PG Loss | Clip Frac |
+|-------|-------|-------|-----------|-------|---------|---------|-----------|
+| warmup | 50M  | 75%   | 103       | 0.87  | 0.067   | 0.000   | —         |
+| train  | 11M  | 78%   | 104       | 0.86  | 0.070   | +0.001  | 0.031     |
+| train  | 32M  | 88%   | 121       | 0.84  | 0.076   | +0.001  | 0.030     |
+| train  | 65M  | 83%   | 125       | 0.81  | 0.071   | +0.001  | 0.023     |
+| train  | 97M  | 87%   | 132       | 0.80  | 0.067   | +0.002  | 0.042     |
+| train  | 119M | 93%   | 133       | 0.79  | 0.062   | +0.001  | 0.046     |
+| train  | 134M | 89%   | 126       | 0.78  | 0.062   | +0.002  | 0.046     |
+
+**Benchmark** (10 games each, checkpoint at 110M):
+
+| Opponent | Description | Wins | Avg Score |
+|----------|-------------|------|-----------|
+| idle | No-op | **10/10** | 160 vs 11 |
+| collector | Greedy bot | **10/10** | 136 vs 35 |
+| cpp:s1 | Basic greedy | **8/10** | 167 vs 127 |
+| cpp:s2 | Close push | **9/10** | 171 vs 130 |
+| cpp:s3 | Opponent tracking | **4/10** | 157 vs 152 |
+| cpp:s5 | Optimized 3-collector | **6/10** | 136 vs 137 |
+| cpp:s10 | MPC + CEM + camper | **8/10** | 116 vs 89 |
+| cpp:s18 | Swept MPC (4th place R1) | **3/10** | 96 vs 120 |
+
+**Analysis**: The 4x lr reduction was the key improvement. With lr=1.5e-4, PG loss hovered at +0.003–0.005 (policy degrading). With lr=3.75e-5, PG loss stays at +0.001 (near-neutral to slightly improving). Beats MPC opponents (s10: 80%) but struggles against heuristic tricks (s3: steal detection, s5: anti-disruptor) and loses to s18 (camper + swept MPC). Next step: train against harder opponent mix.
 
 ### Key Findings (BC + PPO Era)
 1. **BC provides the critical bootstrap**: PPO from scratch plateaus at ~65% vs idle. BC warm-start gives 68% from the start, and PPO improves it to 100%.
@@ -440,4 +504,8 @@ Config: Resume from exp29, opponents = 70% collector / 30% cpp:s3, device=auto (
 3. **Minibatch diversity matters**: batch_size=512 with n_steps=2048 gives 4 minibatches per epoch vs 1 with batch_size=2048.
 4. **vf_coef=0.5 > 0.1**: Lower vf_coef hurt — the value head needs sufficient gradient to keep up.
 5. **Transformer BC warmstart is weak**: std starts at ~1.0 (near-random). MLP BC warmstart gives std ~0.3 immediately. Transformer needs PPO to do more work.
-6. **Next**: Evaluate value warmup (exp34). Try self-play. Consider improving BC pretraining for transformer.
+6. **Value warmup helps**: Freezing policy for 10–50M steps while training only the value head gives the critic a head start on new opponents, producing better advantages for subsequent policy updates.
+7. **Collector-trained warmstart > easy warmstart**: exp29 (vs collector) transferred better to harder opponents than exp31 (vs 90% idle).
+8. **lr must scale with batch_size**: lr=1.5e-4 with batch_size=512 was too high — PG loss stayed positive. lr=3.75e-5 (4x lower, matching linear scaling rule) converged to 93% in 119M steps where the higher lr took 300M for 90%.
+9. **Beats MPC but not heuristics**: The transformer beats s10 (MPC+CEM) 80% but loses to s3 (steal detection) and s18 (camper+swept MPC). Training against harder opponent mixes is needed.
+10. **Next**: Train against weighted mix of s18/s3/s5/s10/collector from exp36 best checkpoint.

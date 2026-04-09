@@ -1,0 +1,60 @@
+run: exp35_transformer_longfreeze
+resume_from: runs/exp29_transformer_scaled/model
+
+model:
+  arch: transformer
+  embed_dim: 128
+
+env:
+  opponent:
+    collector: 0.7
+    cpp:s3: 0.3
+  max_ticks: 250
+  num_ships: 3
+  obs_mode: enriched
+  multi_ship_vec: true
+  push_threshold: 0.5
+  random_asteroid_velocity: 3.0
+  random_ship_positions: true
+  random_side: true
+
+reward:
+  score_weight: 0.03
+  win_bonus: 0.0
+  lose_penalty: 0.0
+  shaping:
+    approach_asteroid:
+      enabled: false
+    baseward_speed:
+      enabled: false
+    score_proximity:
+      enabled: false
+
+ppo:
+  n_steps: 2048
+  batch_size: 512
+  n_epochs: 4
+  gamma: 0.995
+  gae_lambda: 0.95
+  ent_coef: 0.002
+  vf_coef: 0.5
+  lr: 1.5e-4
+  target_kl: 0.015
+
+device: auto
+
+phases:
+  - name: value_warmup
+    type: ppo
+    timesteps: 50_000_000
+    n_envs: 128
+    freeze_policy: true
+
+  - name: train
+    type: ppo
+    timesteps: 500_000_000
+    n_envs: 128
+
+checkpoint_freq: 10_000_000
+eval_episodes: 50
+log_window: 100
